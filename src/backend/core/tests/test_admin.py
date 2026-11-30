@@ -314,7 +314,10 @@ def test_transcription_usage_admin_only_edits_ignore_fields(client):
     }
     assert not admin_instance.get_actions(request)
     url = reverse("admin:core_transcriptionusage_change", args=[usage.pk])
-    assert client.get(url).status_code == 200
+    response = client.get(url)
+    delete_url = reverse("admin:core_transcriptionusage_delete", args=[usage.pk])
+    assert f'href="{delete_url}"' in response.content.decode()
+    assert response.status_code == 200
     assert (
         client.get(reverse("admin:core_transcriptionusage_changelist")).status_code
         == 200
@@ -373,20 +376,32 @@ def test_transcription_usage_admin_requires_ignore_reason(client):
 
 
 @pytest.mark.parametrize("method", ["get", "post"])
-@pytest.mark.parametrize("action", ["add", "delete"])
-def test_transcription_usage_admin_disallows_create_and_delete(client, method, action):
-    """Even superusers cannot fabricate or delete quota history through the admin."""
+def test_transcription_usage_admin_disallows_create(client, method):
+    """Even superusers cannot fabricate quota history through the admin."""
     client.force_login(factories.UserFactory(is_staff=True, is_superuser=True))
-    usage = factories.TranscriptionUsageFactory()
-    url = reverse(
-        f"admin:core_transcriptionusage_{action}",
-        args=[usage.pk] if action == "delete" else None,
-    )
+    url = reverse("admin:core_transcriptionusage_add")
 
     response = getattr(client, method)(url)
 
     assert response.status_code == 403
-    assert TranscriptionUsage.objects.count() == 1
+    assert not TranscriptionUsage.objects.exists()
+
+
+@pytest.mark.parametrize("is_superuser, expected_status", [(True, 302), (False, 403)])
+def test_transcription_usage_admin_delete_permission(
+    client, is_superuser, expected_status
+):
+    """Django admin allows deletion only to users with delete permission."""
+    client.force_login(factories.UserFactory(is_staff=True, is_superuser=is_superuser))
+    usage = factories.TranscriptionUsageFactory()
+
+    response = client.post(
+        reverse("admin:core_transcriptionusage_delete", args=[usage.pk]),
+        {"post": "yes"},
+    )
+
+    assert response.status_code == expected_status
+    assert TranscriptionUsage.objects.filter(pk=usage.pk).exists() is not is_superuser
 
 
 @pytest.mark.parametrize("admin_class", [AiFileJobAdmin, AiFileJobInline])

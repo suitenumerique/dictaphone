@@ -866,7 +866,7 @@ class TranscriptionUsageAdminForm(forms.ModelForm):
 
 @admin.register(models.TranscriptionUsage)
 class TranscriptionUsageAdmin(admin.ModelAdmin):
-    """Inspect quota charges and edit only their exemption and explanation."""
+    """Inspect and delete quota charges or edit their exemption and explanation."""
 
     form = TranscriptionUsageAdminForm
     list_display = (
@@ -894,10 +894,6 @@ class TranscriptionUsageAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         """Only transcription submission can create a charge."""
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        """Preserve the charge and its exemption history."""
         return False
 
 
