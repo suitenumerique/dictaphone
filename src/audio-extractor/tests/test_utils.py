@@ -16,6 +16,7 @@ from audio_extractor.utils import (
     _download,
     _redact_url,
     _run,
+    _run_pipeline,
     _upload,
 )
 
@@ -198,6 +199,28 @@ def test_media_command_timeout_becomes_processing_error():
         _run(["ffmpeg"], 17)
 
     assert run_command.call_args.kwargs["timeout"] == 17
+
+
+def test_pipeline_reports_decoder_failure_even_if_encoder_succeeds():
+    decode = [
+        sys.executable,
+        "-c",
+        "import sys; print('bad decoder input', file=sys.stderr); sys.exit(2)",
+    ]
+    encode = [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"]
+
+    with pytest.raises(
+        ProcessingError, match="decoder exited with status 2. bad decoder input$"
+    ):
+        _run_pipeline(decode, encode, 10)
+
+
+def test_pipeline_timeout_cleans_up_blocked_decoder_and_encoder():
+    decode = [sys.executable, "-c", "import time; time.sleep(30)"]
+    encode = [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"]
+
+    with pytest.raises(ProcessingError, match="encoder timed out after 1 seconds"):
+        _run_pipeline(decode, encode, 1)
 
 
 def test_stderr_capture_stays_bounded_while_reading():

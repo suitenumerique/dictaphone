@@ -50,6 +50,19 @@ def test_16khz_mp3_timestamps_pass_validation(tmp_path, output_sample_rate):
     _validate_opus(output, 60)
 
 
+def test_mp3_format_changes_keep_all_sections_and_pass_validation(tmp_path):
+    """The encoder timeline survives changes in the decoded stream format."""
+    source = Path(__file__).parent / "assets/audio-sample-mp3-format-change.mp3"
+    output = tmp_path / "audio.ogg"
+
+    duration = _convert(source, output, 60)
+
+    # Synthetic tones concatenated as raw MP3 frames: 16 kHz mono (1.08 s),
+    # 48 kHz stereo (1.032 s), and 16 kHz mono again (1.08 s).
+    assert duration == pytest.approx(3.192 + 0.0065, abs=0.02)
+    _validate_opus(output, 60)
+
+
 def test_non_audio_file_reports_actual_opusinfo_output():
     """Validating Python source preserves opusinfo's actual diagnostics."""
     source = Path(__file__)

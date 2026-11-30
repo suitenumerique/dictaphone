@@ -2,7 +2,7 @@
 
 import shutil
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -13,21 +13,16 @@ from audio_extractor.utils import ProcessingError
 def test_convert_uses_configured_ffmpeg_options_and_probes_output(tmp_path):
     output = tmp_path / "audio.ogg"
 
-    def command(command, **kwargs):
-        if command[0] == "ffmpeg":
-            Path(command[-1]).write_bytes(b"ogg")
-            return Mock(stdout="")
-        return Mock(
-            stdout=(
-                '{"streams":[{"codec_type":"audio","codec_name":"opus",'
-                '"channels":1,"sample_rate":"48000"}],'
-                '"format":{"duration":"8.25"}}'
-            )
-        )
-
-    with patch(
-        "audio_extractor.utils.subprocess.run", side_effect=command
-    ) as run_command:
+    output.write_bytes(b"ogg")
+    metadata = (
+        '{"streams":[{"codec_type":"audio","codec_name":"opus",'
+        '"channels":1,"sample_rate":"48000"}],'
+        '"format":{"duration":"8.25"}}'
+    )
+    with (
+        patch("audio_extractor.audio_transcode._run_pipeline") as run_pipeline,
+        patch("audio_extractor.audio_transcode._run", return_value=metadata) as probe,
+    ):
         duration = _convert(
             tmp_path / "source.webm",
             output,
@@ -37,26 +32,30 @@ def test_convert_uses_configured_ffmpeg_options_and_probes_output(tmp_path):
         )
 
     assert duration == 8.25
-    assert run_command.call_args_list[0].kwargs["timeout"] == 60
-    ffmpeg = run_command.call_args_list[0].args[0]
-    assert ffmpeg[ffmpeg.index("-ac") + 1] == "1"
-    assert ffmpeg[ffmpeg.index("-ar") + 1] == "24000"
-    assert ffmpeg[ffmpeg.index("-b:a") + 1] == "96k"
-    assert ffmpeg[ffmpeg.index("-map") + 1] == "0:a:0"
-    assert ffmpeg[ffmpeg.index("-f") + 1] == "ogg"
+    decode, encode, timeout = run_pipeline.call_args.args
+    assert timeout == 60
+    assert decode[decode.index("-map") + 1] == "0:a:0"
+    assert decode[-1] == "pipe:1"
+    assert encode[encode.index("-i") + 1] == "pipe:0"
+    for command in (decode, encode):
+        assert command[command.index("-f") + 1] == "f32le"
+        assert command[command.index("-ar") + 1] == "24000"
+        assert command[command.index("-ac") + 1] == "1"
+    assert encode[encode.index("-b:a") + 1] == "96k"
+    assert encode[-4:] == ["-f", "ogg", "-y", str(output)]
+    assert probe.call_args.args[0][0] == "ffprobe"
 
 
 def test_convert_rejects_invalid_output_metadata(tmp_path):
     output = tmp_path / "audio.ogg"
 
-    def command(command, **kwargs):
-        if command[0] == "ffmpeg":
-            Path(command[-1]).write_bytes(b"ogg")
-            return Mock(stdout="")
-        return Mock(stdout='{"streams":[], "format":{"duration":"0"}}')
-
+    output.write_bytes(b"ogg")
     with (
-        patch("audio_extractor.utils.subprocess.run", side_effect=command),
+        patch("audio_extractor.audio_transcode._run_pipeline"),
+        patch(
+            "audio_extractor.audio_transcode._run",
+            return_value='{"streams":[], "format":{"duration":"0"}}',
+        ),
         pytest.raises(ProcessingError, match="invalid audio metadata"),
     ):
         _convert(tmp_path / "source.webm", output, 60)

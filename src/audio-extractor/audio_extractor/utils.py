@@ -6,10 +6,11 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
-from typing import ParamSpec, TypeVar
+from typing import BinaryIO, ParamSpec, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
@@ -83,6 +84,42 @@ def _capture_stderr(stream, tail: bytearray) -> None:
         del tail[:-STDERR_TAIL_BYTES]
 
 
+@contextmanager
+def _command_diagnostics(tail: bytearray) -> Iterator[BinaryIO]:
+    """Drain a command's diagnostics without keeping unbounded output."""
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "wb") as writer:
+        drain = threading.Thread(target=_capture_stderr, args=(reader, tail))
+        drain.start()
+        try:
+            yield writer
+        finally:
+            writer.close()
+            drain.join()
+
+
+def _command_error(
+    name: str,
+    timeout: float,
+    exc: OSError | subprocess.SubprocessError,
+    tail: bytearray,
+) -> ProcessingError:
+    """Include the exit status or timeout and the retained diagnostics."""
+    details = tail.decode(errors="replace")
+    if isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+        exc.stderr = details
+    match exc:
+        case subprocess.CalledProcessError(returncode=returncode):
+            reason = f"{name} exited with status {returncode}"
+        case subprocess.TimeoutExpired():
+            reason = f"{name} timed out after {timeout:g} seconds"
+        case _:
+            reason = f"Could not run {name}: {exc}"
+    if details.strip():
+        reason += f". {details.strip()}"
+    return ProcessingError(f"Media command failed: {reason}")
+
+
 def _run(command: list[str], timeout: float, *, capture_output: bool = False) -> str:
     """Run a media command, retaining bounded diagnostics from both streams.
 
@@ -90,37 +127,52 @@ def _run(command: list[str], timeout: float, *, capture_output: bool = False) ->
     """
     tail = bytearray()
     try:
-        read_fd, write_fd = os.pipe()
-        with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "wb") as writer:
-            drain = threading.Thread(target=_capture_stderr, args=(reader, tail))
-            drain.start()
-            try:
-                result = subprocess.run(  # noqa: S603 - assembled internally
-                    command,
-                    check=True,
-                    stdout=subprocess.PIPE if capture_output else writer,
-                    stderr=writer,
-                    text=True,
-                    timeout=timeout,
-                )
-            finally:
-                writer.close()
-                drain.join()
+        with _command_diagnostics(tail) as writer:
+            result = subprocess.run(  # noqa: S603 - assembled internally
+                command,
+                check=True,
+                stdout=subprocess.PIPE if capture_output else writer,
+                stderr=writer,
+                text=True,
+                timeout=timeout,
+            )
     except (OSError, subprocess.SubprocessError) as exc:
-        details = tail.decode(errors="replace")
-        if isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
-            exc.stderr = details
-        match exc:
-            case subprocess.CalledProcessError(returncode=returncode):
-                reason = f"{command[0]} exited with status {returncode}"
-            case subprocess.TimeoutExpired():
-                reason = f"{command[0]} timed out after {timeout:g} seconds"
-            case _:
-                reason = f"Could not run {command[0]}: {exc}"
-        if details.strip():
-            reason += f". {details.strip()}"
-        raise ProcessingError(f"Media command failed: {reason}") from exc
+        raise _command_error(command[0], timeout, exc, tail) from exc
     return result.stdout or ""
+
+
+def _run_pipeline(decode: list[str], encode: list[str], timeout: float) -> None:
+    """Pipe decoded audio to the encoder under a shared command timeout."""
+    deadline = time.monotonic() + timeout
+    tail = bytearray()
+    stage = "FFmpeg decoder"
+    try:
+        with (
+            _command_diagnostics(tail) as diagnostics,
+            subprocess.Popen(  # noqa: S603 - assembled internally
+                decode, stdout=subprocess.PIPE, stderr=diagnostics
+            ) as decoder,
+        ):
+            try:
+                stage = "FFmpeg encoder"
+                with decoder.stdout:
+                    subprocess.run(  # noqa: S603 - assembled internally
+                        encode,
+                        stdin=decoder.stdout,
+                        stdout=diagnostics,
+                        stderr=diagnostics,
+                        check=True,
+                        timeout=max(0, deadline - time.monotonic()),
+                    )
+                stage = "FFmpeg decoder"
+                code = decoder.wait(timeout=max(0, deadline - time.monotonic()))
+                if code:
+                    raise subprocess.CalledProcessError(code, decode)
+            finally:
+                if decoder.poll() is None:
+                    decoder.kill()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _command_error(stage, timeout, exc, tail) from exc
 
 
 @retry(retries=3, retry_if=_is_retryable_transfer_error)
