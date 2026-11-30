@@ -512,6 +512,7 @@ class Base(Configuration):
         "django.contrib.staticfiles",
         # OIDC third party
         "mozilla_django_oidc",
+        "lasuite.oidc_login",
         "rest_framework_simplejwt.token_blacklist",
     ]
 
@@ -796,6 +797,9 @@ class Base(Configuration):
     OIDC_OP_USER_ENDPOINT_FORMAT = values.Value(
         "AUTO", environ_name="OIDC_OP_USER_ENDPOINT_FORMAT", environ_prefix=None
     )
+    OIDC_OP_USERS_IMPORT_ENDPOINT = values.Value(
+        None, environ_name="OIDC_OP_USERS_IMPORT_ENDPOINT", environ_prefix=None
+    )
     OIDC_OP_LOGOUT_ENDPOINT = values.Value(
         None, environ_name="OIDC_OP_LOGOUT_ENDPOINT", environ_prefix=None
     )
@@ -877,6 +881,7 @@ class Base(Configuration):
         environ_name="OIDC_USERINFO_SHORTNAME_FIELD",
         environ_prefix=None,
     )
+    OIDC_USER_ISSUER_FIELD = "issuer"
     OIDC_USERINFO_ESSENTIAL_CLAIMS = values.ListValue(
         default=[],
         environ_name="OIDC_USERINFO_ESSENTIAL_CLAIMS",
