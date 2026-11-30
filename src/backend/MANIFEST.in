@@ -1,3 +1,4 @@
 include LICENSE
 include README.md
 recursive-include src/backend/dictaphone *.html *.png *.gif *.css *.ico *.jpg *.jpeg *.po *.mo *.eot *.svg *.ttf *.woff *.woff2
+recursive-include core/templates/admin *.html

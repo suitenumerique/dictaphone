@@ -6,8 +6,12 @@ from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.helpers import ActionForm
 from django.contrib.auth import admin as auth_admin
-from django.db import transaction
+from django.core.exceptions import PermissionDenied
+from django.db import IntegrityError, transaction
 from django.db.models import OuterRef, Subquery
+from django.shortcuts import redirect
+from django.template.response import TemplateResponse
+from django.urls import path, reverse
 from django.utils.translation import gettext_lazy as _
 
 from kombu.exceptions import KombuError
@@ -210,11 +214,34 @@ class LatestTranscriptJobStatusFilter(admin.SimpleListFilter):
         return queryset
 
 
+class MergeUsersForm(forms.Form):
+    """Look up both accounts by UUID before presenting them for confirmation."""
+
+    source = forms.ModelChoiceField(
+        queryset=models.User.objects.all(),
+        widget=forms.TextInput,
+        label=_("Source user ID"),
+    )
+    target = forms.ModelChoiceField(
+        queryset=models.User.objects.all(),
+        widget=forms.TextInput,
+        label=_("Merge into user ID"),
+    )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        source = cleaned_data.get("source")
+        if source and source == cleaned_data.get("target"):
+            self.add_error("target", _("Choose a different user to merge into."))
+        return cleaned_data
+
+
 @admin.register(models.User)
 class UserAdmin(auth_admin.UserAdmin):
     """Admin class for the User model"""
 
     inlines = (FileInline,)
+    actions = ("merge_users_action",)
 
     fieldsets = (
         (
@@ -305,6 +332,106 @@ class UserAdmin(auth_admin.UserAdmin):
         "updated_at",
     )
     search_fields = ("id", "sub", "admin_email", "email", "full_name")
+
+    def get_urls(self):
+        return [
+            path(
+                "merge/",
+                self.admin_site.admin_view(self.merge_users_view),
+                name="core_user_merge",
+            ),
+            *super().get_urls(),
+        ]
+
+    def has_merge_permission(self, request):
+        """Limit cross-account data transfers and deletion to superusers."""
+        return request.user.is_superuser
+
+    @admin.action(permissions=["merge"], description=_("Merge selected user"))
+    def merge_users_action(self, request, queryset):
+        """Open the merge form with the selected source user filled in."""
+        selected_ids = list(queryset.values_list("pk", flat=True)[:2])
+        if len(selected_ids) != 1:
+            self.message_user(
+                request, _("Select exactly one source user."), messages.ERROR
+            )
+            return None
+        url = reverse(f"{self.admin_site.name}:core_user_merge")
+        return redirect(f"{url}?source={selected_ids[0]}")
+
+    def merge_users_view(self, request):
+        """Review the chosen accounts and execute only on explicit confirmation."""
+        if not self.has_merge_permission(request):
+            raise PermissionDenied
+        request.current_app = self.admin_site.name
+        form = MergeUsersForm(
+            request.POST if request.method == "POST" else None,
+            initial={"source": request.GET.get("source", "")},
+        )
+        review = False
+        if form.is_valid():
+            source = form.cleaned_data["source"]
+            target = form.cleaned_data["target"]
+            if source == request.user:
+                form.add_error(
+                    "source", _("You cannot merge the account you are using.")
+                )
+            elif "confirm" not in request.POST:
+                review = True
+            else:
+                try:
+                    self._merge_users(request, source.pk, target.pk)
+                except models.User.DoesNotExist:
+                    form.add_error(
+                        None, _("One of the selected users no longer exists.")
+                    )
+                except IntegrityError:
+                    logger.exception(
+                        "Could not merge user %s into %s", source.pk, target.pk
+                    )
+                    form.add_error(
+                        None, _("The merge could not be completed. Try again.")
+                    )
+                else:
+                    self.message_user(
+                        request, _("Users merged successfully."), messages.SUCCESS
+                    )
+                    return redirect(
+                        f"{self.admin_site.name}:core_user_change", target.pk
+                    )
+
+        return TemplateResponse(
+            request,
+            "admin/core/user/merge.html",
+            {
+                **self.admin_site.each_context(request),
+                "opts": self.opts,
+                "title": _("Merge users"),
+                "form": form,
+                "review": review,
+            },
+        )
+
+    @transaction.atomic
+    def _merge_users(self, request, source_id, target_id):
+        """Transfer ownership and usage before deleting the source account."""
+        users = {
+            user.pk: user
+            for user in models.User.objects.select_for_update()
+            .filter(pk__in=[source_id, target_id])
+            .order_by("pk")
+        }
+        if len(users) != 2:
+            raise models.User.DoesNotExist
+        models.File.objects.filter(creator_id=source_id).update(creator_id=target_id)
+        models.TranscriptionUsage.objects.filter(user_id=source_id).update(
+            user_id=target_id
+        )
+        self.log_change(
+            request, users[target_id], f"Merged user {source_id} into this account."
+        )
+        self.log_deletions(request, [users[source_id]])
+        users[source_id].delete()
 
 
 @admin.register(models.File)

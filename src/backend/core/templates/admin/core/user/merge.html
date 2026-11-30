@@ -1,0 +1,34 @@
+{% extends "admin/base_site.html" %}
+{% load admin_urls i18n %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">{% translate "Home" %}</a>
+  &rsaquo; <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+  &rsaquo; {{ title }}
+</div>
+{% endblock %}
+
+{% block content %}
+<form method="post">
+  {% csrf_token %}
+  {% if review %}
+    {% with source=form.cleaned_data.source target=form.cleaned_data.target %}
+      <dl>
+        <dt>{% translate "Source user" %}</dt>
+        <dd>{{ source }} ({{ source.pk }})</dd>
+        <dt>{% translate "Merge into user" %}</dt>
+        <dd>{{ target }} ({{ target.pk }})</dd>
+      </dl>
+      <p>{% translate "All files and transcription usage will move to the target user. The source account will be permanently deleted." %}</p>
+      {{ form.source.as_hidden }}
+      {{ form.target.as_hidden }}
+      <input type="submit" name="confirm" value="{% translate 'Confirm merge' %}">
+    {% endwith %}
+  {% else %}
+    {{ form.as_p }}
+    <input type="submit" value="{% translate 'Review merge' %}">
+  {% endif %}
+  <a href="{% url opts|admin_urlname:'changelist' %}">{% translate "Cancel" %}</a>
+</form>
+{% endblock %}

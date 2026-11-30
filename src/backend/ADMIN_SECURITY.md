@@ -52,3 +52,13 @@ python manage.py axes_reset_ip 192.0.2.1
 Both account and IP thresholds must be below the limit to allow login. When
 resetting a password-spraying lockout, resetting only one account may leave the
 IP locked by attempts against other accounts.
+
+## Account merges
+
+Superusers can use **Merge selected user** in the Django admin to transfer files
+and transcription usage to a target account before deleting the source account.
+
+The merge assumes the source account is no longer accessible or in use.
+Coordination with running transcription jobs is deliberately outside the scope
+of the merge. If a database constraint rejects the merge, the entire operation
+rolls back.

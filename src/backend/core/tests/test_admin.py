@@ -3,10 +3,12 @@
 from datetime import timedelta
 from io import BytesIO
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from django.conf import settings
 from django.contrib import admin, messages
 from django.core.files.storage import default_storage
+from django.db import IntegrityError
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -38,6 +40,111 @@ from core.models import (
 )
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(name="merge_admin_client")
+def fixture_merge_admin_client(client):
+    """Log in a superuser and render admin templates without collected assets."""
+    with override_settings(
+        STORAGES={
+            **settings.STORAGES,
+            "staticfiles": {
+                "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+            },
+        }
+    ):
+        client.force_login(factories.UserFactory(is_staff=True, is_superuser=True))
+        yield client
+
+
+def test_user_admin_merge_transfers_data_after_confirmation(merge_admin_client):
+    """The action reviews both accounts before moving owned records and deleting one."""
+    client = merge_admin_client
+    source, target = factories.UserFactory.create_batch(2)
+    active_file = factories.FileFactory(creator=source)
+    trashed_file = factories.FileFactory(creator=source, deleted_at=timezone.now())
+    usage = factories.TranscriptionUsageFactory(user=source, ignored=True)
+    target_usage = factories.TranscriptionUsageFactory(user=target)
+    response = client.post(
+        reverse("admin:core_user_changelist"),
+        {
+            "action": "merge_users_action",
+            "_selected_action": str(source.pk),
+            "index": 0,
+        },
+    )
+    url = reverse("admin:core_user_merge")
+    assert response.url == f"{url}?source={source.pk}"
+    response = client.get(response.url)
+    assert response.context["form"]["source"].value() == str(source.pk)
+
+    data = {"source": source.pk, "target": target.pk}
+    response = client.post(url, data)
+    assert response.context["review"]
+    assert b"Confirm merge" in response.content
+    assert source.email.encode() in response.content
+    assert target.email.encode() in response.content
+    assert User.objects.filter(pk=source.pk).exists()
+    assert File.objects.filter(creator=source).count() == 2
+    assert TranscriptionUsage.objects.filter(pk=usage.pk, user=source).exists()
+
+    response = client.post(url, {**data, "confirm": "Confirm merge"})
+    assert response.url == reverse("admin:core_user_change", args=[target.pk])
+    assert not User.objects.filter(pk=source.pk).exists()
+    assert set(File.objects.filter(creator=target).values_list("pk", flat=True)) == {
+        active_file.pk,
+        trashed_file.pk,
+    }
+    assert set(
+        TranscriptionUsage.objects.filter(user=target).values_list("pk", "ignored")
+    ) == {(usage.pk, True), (target_usage.pk, False)}
+
+
+def test_user_admin_merge_rejects_invalid_accounts(merge_admin_client):
+    """Reject same-account, unknown-account, and self-deletion requests."""
+    client = merge_admin_client
+    user = factories.UserFactory()
+    admin_id = client.session["_auth_user_id"]
+    url = reverse("admin:core_user_merge")
+    for source, target, field in (
+        (user.pk, user.pk, "target"),
+        (user.pk, uuid4(), "target"),
+        (admin_id, user.pk, "source"),
+    ):
+        response = client.post(
+            url, {"source": source, "target": target, "confirm": "1"}
+        )
+        assert field in response.context["form"].errors
+    assert User.objects.filter(pk=user.pk).exists()
+    assert User.objects.filter(pk=admin_id).exists()
+
+
+def test_user_admin_merge_rolls_back_if_source_deletion_fails(merge_admin_client):
+    """A failed delete leaves ownership and usage on the original account."""
+    source, target = factories.UserFactory.create_batch(2)
+    file = factories.FileFactory(creator=source)
+    usage = factories.TranscriptionUsageFactory(user=source)
+
+    with patch.object(User, "delete", side_effect=IntegrityError):
+        response = merge_admin_client.post(
+            reverse("admin:core_user_merge"),
+            {"source": source.pk, "target": target.pk, "confirm": "1"},
+        )
+
+    assert response.context["form"].non_field_errors()
+    assert User.objects.filter(pk=source.pk).exists()
+    file.refresh_from_db()
+    usage.refresh_from_db()
+    assert file.creator_id == source.pk
+    assert usage.user_id == source.pk
+
+
+def test_user_admin_merge_requires_superuser(client):
+    """A staff account cannot reach the merge page or submit it directly."""
+    client.force_login(factories.UserFactory(is_staff=True))
+    url = reverse("admin:core_user_merge")
+    assert client.get(url).status_code == 403
+    assert client.post(url, {"confirm": "1"}).status_code == 403
 
 
 @pytest.mark.parametrize(
