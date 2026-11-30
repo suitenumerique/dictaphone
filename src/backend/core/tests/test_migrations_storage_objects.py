@@ -13,20 +13,23 @@ from core import factories, models
 @pytest.mark.django_db(transaction=True)
 def test_storage_owner_migration_requires_legacy_cleanup():
     """Preserve pending cleanup and restore owner links before requiring them."""
+    executor = MigrationExecutor(connection)
+    latest = executor.loader.graph.leaf_nodes("core")
     previous = [("core", "0029_object_storage_deleting_index")]
     current = [("core", "0030_remove_detached_deleted_storage_objects")]
-    old_apps = MigrationExecutor(connection).migrate(previous).apps
+    # The factory uses current models, so create the file before rolling back.
+    file = factories.FileFactory()
+    bucket_name = file.original_object.storage_bucket_name
     try:
-        file = factories.FileFactory()
-        objects = models.ObjectStorageObject.objects
-        objects.filter(pk=file.original_object_id).update(state="deleted")
+        old_apps = executor.migrate(previous).apps
         old_objects = old_apps.get_model("core", "ObjectStorageObject").objects
+        old_objects.filter(pk=file.original_object_id).update(state="deleted")
         detached = {
             state: old_objects.create(
                 file_identifier=file.pk,
                 kind="original",
                 key=f"detached-{state}",
-                storage_bucket_name=file.original_object.storage_bucket_name,
+                storage_bucket_name=bucket_name,
                 state=state,
             )
             for state in ("deleted", "deleting")
@@ -35,7 +38,7 @@ def test_storage_owner_migration_requires_legacy_cleanup():
             file_identifier=uuid4(),
             kind="original",
             key="orphan",
-            storage_bucket_name=file.original_object.storage_bucket_name,
+            storage_bucket_name=bucket_name,
             state="deleting",
         )
         try:
@@ -45,8 +48,9 @@ def test_storage_owner_migration_requires_legacy_cleanup():
         finally:
             orphan.delete()
     finally:
-        MigrationExecutor(connection).migrate(current)
+        MigrationExecutor(connection).migrate(latest)
 
+    objects = models.ObjectStorageObject.objects
     assert not objects.filter(pk=detached["deleted"].pk).exists()
     restored = objects.get(pk=detached["deleting"].pk)
     assert restored.state == "deleting"
