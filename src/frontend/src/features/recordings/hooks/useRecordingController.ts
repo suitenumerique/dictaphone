@@ -19,6 +19,17 @@ import { useSettingsStore } from '@/features/settings/settingsStore'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+type RecordingError =
+  | 'record:alerts.storageQuotaExceeded'
+  | 'record:errors.insufficientRecordingStorage'
+  | 'record:errors.microphonePermissionDenied'
+  | 'record:errors.microphonePermissionRequired'
+  | 'record:errors.microphoneSwitchFailed'
+  | 'record:errors.recordingFailed'
+  | 'record:errors.recordingFormatDisabled'
+  | 'record:errors.recordingInterrupted'
+  | 'record:errors.unsupportedRecording'
+
 /**
  * Connects the recording UI to the recorder lifecycle and the local upload queue.
  * The UI timer tracks elapsed capture time. The queue receives the duration
@@ -39,7 +50,9 @@ export function useRecordingController(autoStart = false) {
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([])
   const [recordingDurationMs, setRecordingDurationMs] = useState(0)
   const [analyserNode, setAnalyserNode] = useState<AnalyserNode | null>(null)
-  const [recordingError, setRecordingError] = useState<string | null>(null)
+  const [recordingError, setRecordingError] = useState<RecordingError | null>(
+    null
+  )
   const [recordingWarning, setRecordingWarning] = useState<string | null>(null)
 
   useEffect(() => {
@@ -83,8 +96,8 @@ export function useRecordingController(autoStart = false) {
         if (recorderRef.current !== recorder) return
         setRecordingError(
           error instanceof DOMException && error.name === 'QuotaExceededError'
-            ? t('record:alerts.storageQuotaExceeded')
-            : t('record:errors.recordingInterrupted')
+            ? 'record:alerts.storageQuotaExceeded'
+            : 'record:errors.recordingInterrupted'
         )
       },
     })
@@ -104,7 +117,8 @@ export function useRecordingController(autoStart = false) {
       unsubscribe()
       void recorder.dispose().finally(() => inputs.dispose())
     }
-  }, [t])
+    // Error keys are translated at render time so locale changes keep this session.
+  }, [])
 
   useEffect(() => {
     if (recorderState !== 'recording') return
@@ -140,8 +154,7 @@ export function useRecordingController(autoStart = false) {
     startedAt.current = null
     try {
       if (!(await supportsOpusRecording())) {
-        if (isCurrent())
-          setRecordingError(t('record:errors.unsupportedRecording'))
+        if (isCurrent()) setRecordingError('record:errors.unsupportedRecording')
         return
       }
       const formats = appConfig?.audio_recording
@@ -154,13 +167,13 @@ export function useRecordingController(autoStart = false) {
           ))
       ) {
         if (isCurrent())
-          setRecordingError(t('record:errors.recordingFormatDisabled'))
+          setRecordingError('record:errors.recordingFormatDisabled')
         return
       }
       const capacity = await estimateRecordingCapacity(0)
       if (!isCurrent()) return
       if (capacity?.level === 'stop') {
-        setRecordingError(t('record:errors.insufficientRecordingStorage'))
+        setRecordingError('record:errors.insufficientRecordingStorage')
         return
       }
       if (capacity?.level === 'warn')
@@ -173,12 +186,12 @@ export function useRecordingController(autoStart = false) {
       const permission = await inputs.getPermissionState()
       if (!isCurrent()) return
       if (permission === 'denied') {
-        setRecordingError(t('record:errors.microphonePermissionDenied'))
+        setRecordingError('record:errors.microphonePermissionDenied')
         return
       }
       if (permission === 'prompt' && !(await inputs.requestPermission())) {
         if (isCurrent())
-          setRecordingError(t('record:errors.microphonePermissionRequired'))
+          setRecordingError('record:errors.microphonePermissionRequired')
         return
       }
       if (!isCurrent()) return
@@ -215,11 +228,11 @@ export function useRecordingController(autoStart = false) {
       if (isCurrent()) {
         setRecordingError(
           error instanceof DOMException && error.name === 'QuotaExceededError'
-            ? t('record:errors.insufficientRecordingStorage')
+            ? 'record:errors.insufficientRecordingStorage'
             : error instanceof DOMException &&
                 error.name === 'NotSupportedError'
-              ? t('record:errors.unsupportedRecording')
-              : t('record:errors.recordingFailed')
+              ? 'record:errors.unsupportedRecording'
+              : 'record:errors.recordingFailed'
         )
       }
     } finally {
@@ -317,7 +330,7 @@ export function useRecordingController(autoStart = false) {
     audioInputs,
     recordingDurationMs,
     analyserNode,
-    recordingError,
+    recordingError: recordingError ? t(recordingError) : null,
     recordingWarning,
     canPauseOrStop: active,
     isPaused: recorderState === 'paused',
@@ -337,7 +350,7 @@ export function useRecordingController(autoStart = false) {
         await recorderRef.current?.switchInput(id)
         setSelectedAudioInputId(id)
       } catch {
-        setRecordingError(t('record:errors.microphoneSwitchFailed'))
+        setRecordingError('record:errors.microphoneSwitchFailed')
       }
     },
   }
