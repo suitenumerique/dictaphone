@@ -81,3 +81,20 @@ it('cancels the request when its owner leaves the session', async () => {
   expect(xhr.abort).toHaveBeenCalledOnce()
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it.each([false, 0, '', null, NaN])(
+  'rejects with the abort reason %j',
+  async (reason) => {
+    const controller = new AbortController()
+    const uploaded = uploadFile(
+      '/storage',
+      null,
+      audio,
+      vi.fn(),
+      controller.signal
+    )
+    controller.abort(reason)
+    await expect(uploaded).rejects.toBe(reason)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+)

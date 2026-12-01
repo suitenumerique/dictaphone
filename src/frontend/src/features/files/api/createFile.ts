@@ -30,10 +30,10 @@ export const uploadFile = (
       abortReason = signal?.reason
       xhr.abort()
     }
-    const finish = (error?: unknown) => {
+    const finish = (...failure: [] | [unknown]) => {
       clearTimeout(timeout)
       signal?.removeEventListener('abort', cancel)
-      if (error) reject(error)
+      if (failure.length) reject(failure[0])
       else resolve()
     }
     const resetTimeout = () => {
@@ -58,7 +58,9 @@ export const uploadFile = (
     xhr.onerror = () => finish(new Error('Audio upload failed'))
     xhr.onabort = () =>
       finish(
-        abortReason ?? new DOMException('Audio upload aborted', 'AbortError')
+        abortReason === undefined
+          ? new DOMException('Audio upload aborted', 'AbortError')
+          : abortReason
       )
     xhr.upload.onprogress = ({ loaded, total, lengthComputable }) => {
       resetTimeout()
