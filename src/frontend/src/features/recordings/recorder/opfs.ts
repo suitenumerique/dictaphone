@@ -1,13 +1,4 @@
 export const OGG_MIME_TYPE = 'audio/ogg'
-export const ALL_OGG_MIME_TYPES = new Set([
-  'application/ogg',
-  'audio/ogg',
-  'audio/ogg;codecs=opus',
-  'audio/vorbis',
-  'video/ogg',
-] as const)
-Object.freeze(ALL_OGG_MIME_TYPES)
-
 // Discovery uses this versioned directory independently of localStorage metadata.
 export const RECORDINGS_DIRECTORY = 'web-recordings-v1'
 const RECORDING_NAME = /^([a-f0-9-]{36})\.ogg$/

@@ -1,9 +1,6 @@
 import { useConfig } from '@/api/useConfig.ts'
 import { AudioInputManager } from '@/features/recordings/recorder'
-import {
-  ALL_OGG_MIME_TYPES,
-  OGG_MIME_TYPE,
-} from '@/features/recordings/recorder/opfs'
+import { OGG_MIME_TYPE } from '@/features/recordings/recorder/opfs'
 import {
   RecorderManager,
   supportsOpusRecording,
@@ -164,9 +161,7 @@ export function useRecordingController(autoStart = false) {
         (formats?.allowed_extensions &&
           !formats.allowed_extensions.includes('.ogg')) ||
         (formats?.allowed_mimetypes &&
-          !formats.allowed_mimetypes.some((mime) =>
-            ALL_OGG_MIME_TYPES.has(mime as any)
-          ))
+          !formats.allowed_mimetypes.includes(OGG_MIME_TYPE))
       ) {
         if (isCurrent())
           setRecordingError('record:errors.recordingFormatDisabled')
