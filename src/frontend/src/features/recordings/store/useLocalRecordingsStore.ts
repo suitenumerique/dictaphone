@@ -254,8 +254,19 @@ const uploadRecording = async (recordingId: string) => {
         // A 404 can also mean that the active session changed after the PUT.
         await requireRecordingOwner(ownerId, controller.signal)
         saveCheckpoint(undefined)
+        throw error
       }
-      throw error
+      const ambiguous =
+        error instanceof ApiError
+          ? error.statusCode === 400 || error.statusCode >= 500
+          : error instanceof TypeError ||
+            (error instanceof DOMException && error.name === 'TimeoutError')
+      if (!ambiguous) throw error
+      // The server might have finalized the file before its response was lost.
+      // Analyzing is provisional, so only discard local audio after confirmed READY.
+      const current = await getFile(fileId, requestSignal())
+      if (current?.upload_state !== 'ready' || current.creator?.id !== ownerId)
+        throw error
     }
 
     if (isOpfs) {

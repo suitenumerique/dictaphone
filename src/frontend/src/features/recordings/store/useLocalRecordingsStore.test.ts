@@ -705,4 +705,38 @@ describe('recording upload ownership and finalization', () => {
     expect(uploadFile).not.toHaveBeenCalled()
     expect(deleteRecordingFile).not.toHaveBeenCalled()
   })
+
+  it.each([
+    { status: 400, upload_state: 'ready' },
+    { status: 502, upload_state: 'ready' },
+    { status: 400, upload_state: 'analyzing' },
+  ] as const)(
+    'reconciles HTTP $status only when the server reports ready ($upload_state)',
+    async ({ status, upload_state }) => {
+      vi.mocked(readRecordingMetadata).mockReturnValueOnce({
+        finalizationFileId: 'checkpoint',
+      })
+      vi.mocked(openRecording).mockResolvedValueOnce(recoveredAudio.file)
+      vi.mocked(markUploadEnded).mockRejectedValueOnce(new ApiError(status, {}))
+      vi.mocked(getFile).mockResolvedValueOnce({
+        id: 'checkpoint',
+        creator: { id: 'account-a' },
+        upload_state,
+      } as Awaited<ReturnType<typeof getFile>>)
+
+      useLocalRecordingsStore
+        .getState()
+        .upsertRecording({ ...opfsRecording, status: 'stopped' })
+      await vi.waitFor(() => {
+        expect(getStatus(opfsRecording.id)).toBe(
+          upload_state === 'ready' ? undefined : 'upload_failed'
+        )
+      })
+      expect(createPendingAudioFile).not.toHaveBeenCalled()
+      expect(uploadFile).not.toHaveBeenCalled()
+      expect(deleteRecordingFile).toHaveBeenCalledTimes(
+        upload_state === 'ready' ? 1 : 0
+      )
+    }
+  )
 })

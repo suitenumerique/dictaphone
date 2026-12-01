@@ -41,6 +41,7 @@ Use a disposable browser profile against a test deployment over HTTPS or localho
 6. Keep the recordings list open in a second tab while the first records. Check that the active file is hidden, then that it appears after a crash. Retry or discard from one tab and confirm the other cannot simultaneously act on the same file.
 7. Leave an ownerless IndexedDB draft and upgrade using the same profile. Sign in as a different account and verify that the draft appears and can be uploaded manually to that account. If the draft has a checkpoint from another account, verify that retry starts a new upload.
 8. Stop a recording or leave it interrupted while signed in as account A, then sign in as account B in another tab. Verify B cannot list, download, discard, or upload A's draft. Sign back in as A and verify the draft can still be recovered.
+9. Verify that a recording uploads with the ACL header omitted when the API returns `acl: null`. Pause network progress for over one minute and check that the upload fails locally, releases the lock, and remains available to retry. Repeat with a lost finalization response after the server reaches `ready`. The app should recognize the completed upload without a second PUT.
 
 ### Upgrading from unowned browser storage
 
