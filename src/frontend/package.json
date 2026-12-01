@@ -32,6 +32,7 @@
     "i18next-resources-to-backend": "1.2.3",
     "idb": "8.0.3",
     "marked": "18.0.14",
+    "mediabunny": "1.66.5",
     "posthog-js": "1.434.18",
     "pretty-bytes": "7.2.0",
     "qrcode.react": "4.2.0",
@@ -43,6 +44,7 @@
     "react-toastify": "11.1.0",
     "uuid": "14.0.2",
     "wouter": "3.11.0",
+    "zod": "4.6.5",
     "zustand": "5.0.15"
   },
   "devDependencies": {

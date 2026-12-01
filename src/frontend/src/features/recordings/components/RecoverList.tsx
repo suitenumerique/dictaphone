@@ -1,11 +1,13 @@
 import { useUploadsPaused } from '@/api/rateLimits'
 import {
-  createLocalFileFromChunkStore,
+  createLocalRecordingFile,
+  discoverLocalRecordings,
+  hasLocalAudio,
   useLocalRecordingsStore,
 } from '@/features/recordings/store/useLocalRecordingsStore.ts'
 import { Button, Tooltip } from '@gouvfr-lasuite/ui-components'
 import { intervalToDuration } from 'date-fns'
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
@@ -41,6 +43,21 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
   const recordingsById = useLocalRecordingsStore(
     (state) => state.recordingsById
   )
+  const [actionError, setActionError] = useState(false)
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible') discoverLocalRecordings()
+    }
+    refresh()
+    // A crashed tab cannot notify this tab that its recording lock was released.
+    const timer = window.setInterval(refresh, 5000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+
   const queuedRecordings = useMemo(
     () =>
       Object.values(recordingsById)
@@ -50,13 +67,13 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
               recording.status === 'uploading' ||
               recording.status === 'exited' ||
               recording.status === 'upload_failed') &&
-            recording.chunkCount > 0
+            hasLocalAudio(recording)
         )
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [recordingsById]
   )
 
-  if (queuedRecordings.length === 0) {
+  if (queuedRecordings.length === 0 && !actionError) {
     return null
   }
 
@@ -65,6 +82,9 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
       className="recordings-recovery-alert"
       aria-label={t('recordings:localQueue.title')}
     >
+      {actionError && (
+        <p role="alert">{t('recordings:localQueue.actionError')}</p>
+      )}
       <div className="recordings-recovery-alert__list" role="list">
         {queuedRecordings.map((recording, recordingIdx) => {
           const isUploading = recording.status === 'uploading'
@@ -185,9 +205,10 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
                             icon: <Download size="small" />,
                             callback: () => {
                               setOpenDropdownId(null)
-                              createLocalFileFromChunkStore(recording.id).then(
-                                downloadFile
-                              )
+                              setActionError(false)
+                              void createLocalRecordingFile(recording.id)
+                                .then(downloadFile)
+                                .catch(() => setActionError(true))
                             },
                           },
                           {
@@ -201,9 +222,11 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
                                 return
                               }
                               setOpenDropdownId(null)
-                              useLocalRecordingsStore
+                              setActionError(false)
+                              void useLocalRecordingsStore
                                 .getState()
                                 .removeRecording(recording.id)
+                                .catch(() => setActionError(true))
                             },
                           },
                         ]}

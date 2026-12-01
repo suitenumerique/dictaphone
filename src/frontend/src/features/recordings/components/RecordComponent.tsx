@@ -4,7 +4,7 @@ import { useDisablePageRefresh } from '@/hooks/disablePageRegresh.ts'
 import { Button } from '@gouvfr-lasuite/ui-components'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useLocation } from 'wouter'
+import { Link, useLocation } from 'wouter'
 import clsx from 'clsx'
 import { DropdownMenu, DropdownMenuOption } from '@gouvfr-lasuite/ui-components'
 import { ChevronDown } from '@gouvfr-lasuite/ui-components/icons'
@@ -34,12 +34,13 @@ export default function RecordComponent() {
     recordingDurationMs,
     analyserNode,
     recordingError,
+    recordingWarning,
     isPaused,
     canPauseOrStop,
     startRecording,
     pauseRecording,
     resumeRecording,
-    stopAndDispose,
+    stopRecording,
     switchAudioInput,
   } = useRecordingController(true)
 
@@ -83,7 +84,9 @@ export default function RecordComponent() {
       )
     : isStarting
       ? t('record:status.requestingPermission')
-      : t('record:status.readyToRecord')
+      : isStopping
+        ? t('record:status.savingRecording')
+        : t('record:status.readyToRecord')
 
   useEffect(() => {
     const releaseWakeLock = async () => {
@@ -132,12 +135,11 @@ export default function RecordComponent() {
 
     stopInFlightRef.current = true
     try {
-      await stopAndDispose()
-      navigate('/recordings')
+      if (await stopRecording()) navigate('/recordings')
     } finally {
       stopInFlightRef.current = false
     }
-  }, [isRecordingInProgress, navigate, stopAndDispose])
+  }, [isRecordingInProgress, navigate, stopRecording])
 
   return (
     <div className="record-component">
@@ -266,6 +268,11 @@ export default function RecordComponent() {
         </div>
       </div>
 
+      {recordingWarning && <p role="status">{recordingWarning}</p>}
+      {(recorderState === 'error' ||
+        (recorderState === 'stopped' && recordingWarning)) && (
+        <Link to="/recordings">{t('record:viewSavedRecordings')}</Link>
+      )}
       {recordingError && (
         <div className="record-component__error" role="alert">
           {recordingError}

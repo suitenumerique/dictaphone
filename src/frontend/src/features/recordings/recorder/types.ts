@@ -9,12 +9,6 @@ export type RecorderLifecycleState =
   | 'stopped'
   | 'error'
 
-export type RecorderChunk = {
-  sequenceNumber: number
-  timestamp: number
-  blob: Blob
-}
-
 export type StoredRecordingStatus =
   | 'recording'
   | 'paused'
@@ -25,6 +19,7 @@ export type StoredRecordingStatus =
 
 export type StoredRecording = {
   id: string
+  storage?: 'opfs'
   createdAt: number
   updatedAt: number
   filename: string

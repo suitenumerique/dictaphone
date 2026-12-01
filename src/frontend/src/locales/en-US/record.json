@@ -11,11 +11,12 @@
   "playRecordedAudio": "Play recorded audio",
   "pauseRecordedAudio": "Pause recorded audio",
   "stopRecording": "Stop",
+  "viewSavedRecordings": "View saved recordings",
   "discardRecording": "Discard",
   "uploadCta": "Upload",
   "retryUpload": "Retry upload",
   "recordingPrefix": "Recording",
-  "preventGoBackAlert": "You are about to leave the recording page. Your recording will be lost if you do so. Please terminate it properly!",
+  "preventGoBackAlert": "Leave the recording page? This will stop recording. Any audio already saved will be available in the recordings list.",
   "mobileAlert": {
     "title": "Recording can stop without warning or be unreliable",
     "description": "On the mobile web version, recording may stop or fail without warning, especially if you lock your phone or switch tabs or apps. In some cases, the resulting recording may be incomplete or unusable. For reliable recording, we strongly recommend using the mobile app, which continues recording even when the screen is locked.",
@@ -32,6 +33,7 @@
     "soundOk": "Sound is good!"
   },
   "status": {
+    "savingRecording": "Saving recording",
     "readyToRecord": "Ready to record",
     "requestingPermission": "Waiting for microphone permission",
     "recordingInProgress": "Recording in progress",
@@ -57,12 +59,20 @@
     "keepPhoneAwake": "If you are recording on a phone, keep the screen on to reduce recording interruptions."
   },
   "alerts": {
+    "recordingStorageWarning_one": "Browser storage is running low. Recording may stop in about {{count}} minute.",
+    "recordingStorageWarning_other": "Browser storage is running low. Recording may stop in about {{count}} minutes.",
+    "recordingStorageStopped": "Recording stopped because browser storage is running low. Your saved audio is in the recordings list.",
     "uploadFailedDownloaded": "The recording could not be uploaded after a retry. The file \"{{fileName}}\" has been downloaded and saved on your computer. You can reupload it later or notify the support team.",
     "lowStorage": "Recording stopped: less than 20 MB of storage is available.",
     "storageQuotaExceeded": "Recording stopped: local storage quota was exceeded.",
     "unkownError": "Recording stopped: an unknown error occurred."
   },
   "errors": {
+    "unsupportedRecording": "This browser cannot record Ogg Opus audio to local storage. Try an up-to-date Chrome, Edge, or Firefox on desktop, or use the mobile app.",
+    "recordingFormatDisabled": "Ogg audio uploads are disabled on this server. Contact your administrator.",
+    "insufficientRecordingStorage": "There is too little browser storage to start recording.",
+    "recordingInterrupted": "Recording stopped unexpectedly. Check the recordings list for any audio saved before the interruption.",
+    "microphoneSwitchFailed": "Could not switch microphones. Check the selected device and try again.",
     "storageInitializationFailed": "Failed to initialize local recording storage.",
     "microphonePermissionDenied": "Microphone access is denied. Please allow microphone permission in your browser settings.",
     "microphonePermissionRequired": "Microphone access is required to start recording.",

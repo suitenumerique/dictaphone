@@ -11,11 +11,12 @@
   "playRecordedAudio": "Lire l'audio enregistré",
   "pauseRecordedAudio": "Mettre en pause l'audio enregistré",
   "stopRecording": "Arrêter",
+  "viewSavedRecordings": "Voir les enregistrements sauvegardés",
   "discardRecording": "Supprimer",
   "uploadCta": "Transférer",
   "retryUpload": "Réessayer le transfert sur nos serveurs",
   "recordingPrefix": "Enregistrement",
-  "preventGoBackAlert": "Vous êtes sur le point de quitter la page d'enregistrement. Votre enregistrement sera perdu si vous le faites. Veuillez le terminer correctement !",
+  "preventGoBackAlert": "Quitter la page d’enregistrement ? Cela arrêtera l’enregistrement. L’audio déjà sauvegardé sera disponible dans la liste des enregistrements.",
   "mobileAlert": {
     "title": "L'enregistrement peut s'arrêter sans prévenir ou être inutilisable",
     "description": "Sur la version web mobile, l'enregistrement peut s'interrompre ou échouer sans avertissement, notamment si vous verrouillez votre téléphone ou changez d'onglet ou d'application. Dans certains cas, l'enregistrement obtenu peut être incomplet ou inutilisable. Pour un enregistrement fiable, nous vous recommandons vivement d'utiliser l'application mobile, qui continue d'enregistrer même lorsque l'écran est verrouillé.",
@@ -32,6 +33,7 @@
     "soundOk": "Le niveau du son est bon."
   },
   "status": {
+    "savingRecording": "Sauvegarde de l’enregistrement",
     "readyToRecord": "Prêt à enregistrer",
     "requestingPermission": "En attente de l'autorisation du micro",
     "recordingInProgress": "Enregistrement en cours",
@@ -57,12 +59,20 @@
     "keepPhoneAwake": "Si vous enregistrez sur un téléphone, gardez l'écran allumé pour limiter les interruptions."
   },
   "alerts": {
+    "recordingStorageWarning_one": "L’espace de stockage du navigateur est presque plein. L’enregistrement pourrait s’arrêter dans environ {{count}} minute.",
+    "recordingStorageWarning_other": "L’espace de stockage du navigateur est presque plein. L’enregistrement pourrait s’arrêter dans environ {{count}} minutes.",
+    "recordingStorageStopped": "L’enregistrement s’est arrêté par manque d’espace de stockage dans le navigateur. Vous retrouverez l’audio sauvegardé dans la liste des enregistrements.",
     "uploadFailedDownloaded": "L'enregistrement n'a pas pu être transféré sur nos serveurs après un nouvel essai. Le fichier « {{fileName}} » a été téléchargé et enregistré sur votre ordinateur. Vous pouvez le transférer plus tard ou prévenir l'équipe support.",
     "lowStorage": "Enregistrement arrêté : moins de 20 Mo d'espace de stockage disponible.",
     "storageQuotaExceeded": "Enregistrement arrêté : le quota de stockage local est dépassé.",
     "unkownError": "Enregistrement arrêté : une erreur inconnue est survenue."
   },
   "errors": {
+    "unsupportedRecording": "Ce navigateur ne peut pas enregistrer de l’audio Ogg Opus dans le stockage local. Essayez une version récente de Chrome, Edge ou Firefox sur ordinateur, ou utilisez l’application mobile.",
+    "recordingFormatDisabled": "Ce serveur n’accepte pas les fichiers audio Ogg. Contactez votre administrateur.",
+    "insufficientRecordingStorage": "L’espace de stockage du navigateur est insuffisant pour démarrer l’enregistrement.",
+    "recordingInterrupted": "L’enregistrement s’est arrêté de manière inattendue. Consultez la liste des enregistrements pour retrouver l’audio sauvegardé avant l’interruption.",
+    "microphoneSwitchFailed": "Impossible de changer de microphone. Vérifiez le périphérique sélectionné et réessayez.",
     "storageInitializationFailed": "Impossible d'initialiser le stockage local de l'enregistrement.",
     "microphonePermissionDenied": "L'accès au microphone est refusé. Autorisez le microphone dans les paramètres de votre navigateur.",
     "microphonePermissionRequired": "L'accès au microphone est requis pour démarrer l'enregistrement.",

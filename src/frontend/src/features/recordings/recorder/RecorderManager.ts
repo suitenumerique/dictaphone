@@ -1,156 +1,152 @@
-import { AudioInputManager } from '@/features/recordings/recorder/AudioInputManager.ts'
 import {
-  RecorderChunk,
-  RecorderLifecycleState,
-} from '@/features/recordings/recorder/types.ts'
+  AudioSample,
+  canEncodeAudio,
+  MediaStreamAudioTrackSource,
+  OggOutputFormat,
+  Output,
+  Quality,
+  StreamTarget,
+} from 'mediabunny'
+import { AudioInputManager } from './AudioInputManager'
+import { acquireRecordingLock, openRecording } from './opfs'
+import { OpfsWriter } from './OpfsWriter'
+import { inspectRecording } from './recoverOgg'
+import { OPUS_BITRATE } from './RecordingStorageMonitor'
+import type { RecorderLifecycleState } from './types'
 
-const DEFAULT_TIMESLICE_MS = 10_000
-const FALLBACK_MIME_TYPE = 'audio/webm'
-const FLUSH_WAIT_TIMEOUT_MS = 200
+const SAMPLE_RATE = 48_000
+const STALL_TIMEOUT_MS = 5000
+const FINALIZE_TIMEOUT_MS = 10_000
+const MONITOR_INTERVAL_MS = 1000
+const MAX_UNFLUSHED_BYTES = 256 * 1024
+const CAPTURE_GAP_SECONDS = 0.25
+const quality = new Quality({ bitrate: OPUS_BITRATE })
 
-type RecorderManagerCallbacks = {
-  onChunk?: (chunk: RecorderChunk) => Promise<void> | void
-  onStateChange?: (state: RecorderLifecycleState) => void
-  onError?: (error: Error) => void
+/**
+ * Probe native mono Opus encoding and the APIs needed to save it during capture.
+ * The storage worker still has to open a real sync handle before recording can start.
+ */
+export async function supportsOpusRecording() {
+  if (
+    !globalThis.isSecureContext ||
+    !navigator.mediaDevices?.getUserMedia ||
+    !navigator.storage?.getDirectory ||
+    !navigator.locks?.request ||
+    typeof Worker === 'undefined' ||
+    typeof AudioContext === 'undefined' ||
+    typeof AudioData === 'undefined' ||
+    typeof AudioDecoder === 'undefined' ||
+    typeof AudioEncoder === 'undefined'
+  )
+    return false
+
+  try {
+    return await canEncodeAudio('opus', {
+      numberOfChannels: 1,
+      sampleRate: SAMPLE_RATE,
+      quality,
+    })
+  } catch {
+    return false
+  }
 }
 
-type StartRecordingOptions = {
-  preferredMimeTypes: string[]
-  timesliceMs?: number
-  deviceId?: string
+function withTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs: number,
+  message: string
+) {
+  let timer: ReturnType<typeof setTimeout>
+  return Promise.race([
+    operation,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+    }),
+  ]).finally(() => clearTimeout(timer))
 }
 
-const startAudio = new Audio('/assets/sounds/start_recording.ogg')
-const stopAudio = new Audio('/assets/sounds/stop_recording.ogg')
+const playSound = (name: 'start' | 'stop') => {
+  void new Audio(`/assets/sounds/${name}_recording.ogg`)
+    .play()
+    .catch(() => undefined)
+}
 
-const resolveMimeType = (preferredMimeTypes: string[]) => {
-  for (const mimeType of preferredMimeTypes) {
-    if (MediaRecorder.isTypeSupported(mimeType)) {
-      return mimeType
-    }
-  }
+type RecordingResult = Awaited<ReturnType<typeof inspectRecording>>
+type Callbacks = {
+  onStateChange: (state: RecorderLifecycleState) => void
+  onFinished: (
+    id: string,
+    result: RecordingResult,
+    interrupted: boolean
+  ) => void
+  onError: (error: unknown) => void
+}
 
-  if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
-    return 'audio/webm;codecs=opus'
-  }
-
-  return FALLBACK_MIME_TYPE
+type Session = {
+  id: string
+  filename: string
+  output: Output
+  source: MediaStreamAudioTrackSource
+  writer: OpfsWriter
+  releaseLock: () => Promise<void>
+  lastFlush: number
+  bytes: number
+  audioSeconds: number
+  flushedAudioSeconds: number
+  resumedAt: number
+  audioSecondsAtResume: number
+  monitor?: ReturnType<typeof setInterval>
+  error?: Error
 }
 
 /**
- * RecorderManager handles audio recording operations, including managing the lifecycle of a MediaRecorder,
- * ensuring an audio graph setup, and providing audio input switching capabilities.
- *
- * Mostly LLM geneated.
+ * Owns the audio graph and one recording session at a time. The analyser and
+ * the encoder share a stable destination graph so the input can change mid-file.
+ * Lifecycle operations share a queue with asynchronous failure cleanup.
  */
 export class RecorderManager {
-  private readonly audioInputManager: AudioInputManager
-  private readonly callbacks: RecorderManagerCallbacks
-  private audioContext: AudioContext | null = null
-  private mediaDestination: MediaStreamAudioDestinationNode | null = null
-  private inputGainNode: GainNode | null = null
-  private analyserNode: AnalyserNode | null = null
-  private sourceNode: MediaStreamAudioSourceNode | null = null
-  private currentInputStream: MediaStream | null = null
-  private readonly inputStreams = new Set<MediaStream>()
-  private mediaRecorder: MediaRecorder | null = null
-  private operationQueue = Promise.resolve()
-  private sequenceNumber = 0
   private state: RecorderLifecycleState = 'idle'
-  private chunkPersistQueue = Promise.resolve()
-  private timesliceMs = DEFAULT_TIMESLICE_MS
   private disposed = false
-  private stopResolve: (() => void) | null = null
-
-  private stopStreamTracks(stream: MediaStream | null) {
-    if (!stream) {
-      return
-    }
-    this.inputStreams.delete(stream)
-    stream.getTracks().forEach((track) => {
-      track.onended = null
-      track.stop()
-    })
-  }
-
-  private stopAllInputStreams() {
-    for (const stream of this.inputStreams) {
-      this.stopStreamTracks(stream)
-    }
-  }
-
-  private ensureNotDisposed() {
-    if (this.disposed) {
-      throw new Error('RecorderManager has been disposed')
-    }
-  }
+  private operationQueue = Promise.resolve()
+  private session?: Session
+  private audioContext?: AudioContext
+  private destination?: MediaStreamAudioDestinationNode
+  private analyser?: AnalyserNode
+  private sourceNode?: MediaStreamAudioSourceNode
+  private inputStream?: MediaStream
+  private inputMutedSince?: number
 
   constructor(
-    audioInputManager: AudioInputManager,
-    callbacks: RecorderManagerCallbacks = {}
+    private readonly inputs: AudioInputManager,
+    private readonly callbacks: Callbacks
   ) {
-    this.audioInputManager = audioInputManager
-    this.callbacks = callbacks
-
     document.addEventListener('visibilitychange', this.handleVisibilityChange)
   }
 
-  public getState() {
+  getState() {
     return this.state
   }
 
-  public isDisposed() {
+  isDisposed() {
     return this.disposed
   }
 
-  public getMimeType() {
-    return this.mediaRecorder?.mimeType
+  getAnalyserNode() {
+    return this.analyser ?? null
   }
 
-  public getAnalyserNode() {
-    return this.analyserNode
+  getWrittenBytes() {
+    return this.session?.bytes ?? 0
   }
 
-  public requestDataFlush() {
-    if (this.disposed) {
-      return
-    }
-    if (!this.mediaRecorder) {
-      return
-    }
-    if (this.mediaRecorder.state === 'inactive') {
-      return
-    }
-    if (this.state !== 'recording' && this.state !== 'paused') {
-      return
-    }
-    try {
-      this.mediaRecorder.requestData()
-    } catch {
-      // Ignore best-effort flush failures.
-    }
+  private setState(state: RecorderLifecycleState) {
+    this.state = state
+    this.callbacks.onStateChange(state)
   }
 
-  public async flushPendingChunks(timeoutMs = FLUSH_WAIT_TIMEOUT_MS) {
-    await Promise.race([
-      this.chunkPersistQueue,
-      new Promise<void>((resolve) => {
-        window.setTimeout(resolve, timeoutMs)
-      }),
-    ])
-  }
-
-  private setState(nextState: RecorderLifecycleState) {
-    this.state = nextState
-    try {
-      this.callbacks.onStateChange?.(nextState)
-    } catch (e) {
-      console.error('Failed to notify recorder state change callback.', e)
-    }
-  }
-
-  private enqueue<T>(fn: () => Promise<T>) {
-    const run = this.operationQueue.then(fn)
+  private enqueue<T>(operation: () => Promise<T>) {
+    const run = this.operationQueue.then(operation)
+    // A failed operation still leaves the queue available for cleanup or retry.
     this.operationQueue = run.then(
       () => undefined,
       () => undefined
@@ -158,324 +154,421 @@ export class RecorderManager {
     return run
   }
 
-  private async ensureAudioGraph() {
-    this.ensureNotDisposed()
+  private async connectInput(stream: MediaStream) {
     if (
-      this.audioContext &&
-      this.mediaDestination &&
-      this.inputGainNode &&
-      this.analyserNode
+      this.disposed ||
+      !this.audioContext ||
+      !this.analyser ||
+      !this.destination
     ) {
-      return
+      stream.getTracks().forEach((track) => track.stop())
+      throw new Error('Recording audio graph has closed')
     }
 
-    // We record from a MediaStreamDestination, not directly from the microphone stream.
-    // This lets us swap input streams without recreating MediaRecorder.
-    this.audioContext = new AudioContext()
-    this.mediaDestination = this.audioContext.createMediaStreamDestination()
-    this.inputGainNode = this.audioContext.createGain()
-    this.inputGainNode.gain.value = 1
-    this.analyserNode = this.audioContext.createAnalyser()
-    this.analyserNode.fftSize = 512
-    this.analyserNode.smoothingTimeConstant = 0.2
-
-    this.inputGainNode.connect(this.analyserNode)
-    this.inputGainNode.connect(this.mediaDestination)
-  }
-
-  private async replaceInputStream(stream: MediaStream) {
-    this.ensureNotDisposed()
-    if (!this.audioContext || !this.inputGainNode) {
-      throw new Error('Audio graph is not initialized')
+    const track = stream.getAudioTracks()[0]
+    if (!track || track.readyState === 'ended') {
+      stream.getTracks().forEach((track) => track.stop())
+      throw new Error('Microphone is unavailable')
     }
 
-    this.sourceNode?.disconnect()
-    this.sourceNode = null
-
-    if (this.currentInputStream) {
-      this.currentInputStream.getTracks().forEach((track) => {
-        track.onended = null
-        track.stop()
-      })
-    }
-
-    this.currentInputStream = stream
-    this.inputStreams.add(stream)
-
-    for (const track of stream.getAudioTracks()) {
-      track.onended = this.handleInputTrackEnded
-    }
-
+    let source: MediaStreamAudioSourceNode
     try {
-      this.sourceNode = this.audioContext.createMediaStreamSource(stream)
-      this.sourceNode.connect(this.inputGainNode)
+      source = this.audioContext.createMediaStreamSource(stream)
+      source.connect(this.analyser)
+      source.connect(this.destination)
     } catch (error) {
-      this.stopStreamTracks(stream)
-      this.currentInputStream = null
+      stream.getTracks().forEach((inputTrack) => inputTrack.stop())
       throw error
     }
+    this.disconnectInput()
+    this.inputStream = stream
+    this.sourceNode = source
+    this.inputMutedSince = track.muted ? performance.now() : undefined
+    track.onmute = () => {
+      this.inputMutedSince = performance.now()
+      console.warn('Recording microphone muted')
+    }
+    track.onunmute = () => {
+      this.inputMutedSince = undefined
+    }
+    track.onended = this.handleInputEnded
+    const device = track.getSettings().deviceId
+    if (device) await this.inputs.selectDevice(device)
+  }
 
-    const activeDeviceId = stream.getAudioTracks()[0]?.getSettings().deviceId
-    if (activeDeviceId) {
-      await this.audioInputManager.selectDevice(activeDeviceId)
+  private disconnectInput() {
+    this.sourceNode?.disconnect()
+    this.sourceNode = undefined
+    this.inputStream?.getTracks().forEach((track) => {
+      track.onended = null
+      track.onmute = null
+      track.onunmute = null
+      track.stop()
+    })
+    this.inputStream = undefined
+    this.inputMutedSince = undefined
+  }
+
+  private async closeAudioGraph() {
+    this.disconnectInput()
+    this.destination?.stream.getTracks().forEach((track) => track.stop())
+    this.destination?.disconnect()
+    this.analyser?.disconnect()
+    const context = this.audioContext
+    this.audioContext = undefined
+    this.destination = undefined
+    this.analyser = undefined
+    if (context && context.state !== 'closed') {
+      await context
+        .close()
+        .catch(() => console.warn('Recording audio context could not close'))
     }
   }
 
-  private handleRecorderError = (event: Event) => {
-    const recorderError = (event as ErrorEvent).error
-    const error =
-      recorderError instanceof Error
-        ? recorderError
-        : new Error('MediaRecorder error')
-    this.setState('error')
-    this.callbacks.onError?.(error)
-  }
-
-  private handleInputTrackEnded = () => {
-    void this.enqueue(async () => {
-      if (this.disposed) {
-        return
-      }
-      if (this.state !== 'recording' && this.state !== 'paused') {
-        return
-      }
-      try {
-        const stream = await this.audioInputManager.acquireStream()
-        await this.replaceInputStream(stream)
-      } catch (error) {
-        this.callbacks.onError?.(
-          error instanceof Error
-            ? error
-            : new Error('Active microphone ended and could not be recovered')
-        )
-      }
-    })
+  private handleInputEnded = () => {
+    const session = this.session
+    if (!session) return
+    console.warn('Recording microphone disconnected')
+    void this.switchInput().catch(() =>
+      this.fail(session, new Error('Microphone disconnected'))
+    )
   }
 
   private handleVisibilityChange = () => {
-    if (!this.audioContext) {
+    if (document.visibilityState !== 'visible' || this.state !== 'recording')
       return
-    }
-    if (
-      document.visibilityState === 'visible' &&
-      this.audioContext.state === 'suspended'
-    ) {
-      void this.audioContext.resume()
-    }
+    const session = this.session
+    void this.audioContext?.resume().catch(() => {
+      if (session)
+        this.fail(session, new Error('Microphone capture could not resume'))
+    })
   }
 
-  public async start(options: StartRecordingOptions) {
-    this.ensureNotDisposed()
-    await this.enqueue(async () => {
-      this.ensureNotDisposed()
-      if (this.state !== 'idle' && this.state !== 'stopped') {
-        return
-      }
-
+  /** Resolve after the first page containing audio has been flushed to OPFS. */
+  async start(id: string, filename: string, deviceId?: string) {
+    return this.enqueue(async () => {
+      if (this.disposed || this.session)
+        throw new Error('Recorder is unavailable')
       this.setState('starting')
+      const firstFlush = Promise.withResolvers<void>()
+      // Errors can arrive while setup is still opening the worker or the audio source.
+      void firstFlush.promise.catch(() => undefined)
+      let stage = 'audio-graph'
+      let releaseLock: (() => Promise<void>) | undefined
+      let writer: OpfsWriter | undefined
+      let output: Output | undefined
       try {
-        this.sequenceNumber = 0
-        this.timesliceMs = options.timesliceMs ?? DEFAULT_TIMESLICE_MS
-        await this.ensureAudioGraph()
-        if (this.audioContext?.state === 'suspended') {
-          await this.audioContext.resume()
-        }
-
-        const inputStream = await this.audioInputManager.acquireStream(
-          options.deviceId
+        this.audioContext = new AudioContext({ sampleRate: SAMPLE_RATE })
+        this.destination = this.audioContext.createMediaStreamDestination()
+        this.destination.channelCount = 1
+        this.analyser = this.audioContext.createAnalyser()
+        this.analyser.fftSize = 512
+        this.analyser.smoothingTimeConstant = 0.2
+        await withTimeout(
+          this.audioContext.resume(),
+          STALL_TIMEOUT_MS,
+          'Audio context did not start'
         )
-        if (this.disposed) {
-          this.stopStreamTracks(inputStream)
-          throw new Error('RecorderManager has been disposed')
+        await this.connectInput(await this.inputs.acquireStream(deviceId))
+
+        stage = 'storage-lock'
+        releaseLock = await acquireRecordingLock(id)
+        if (this.disposed) throw new Error('Recorder is unavailable')
+
+        let session: Session | undefined
+        // Match each completed page with a durable byte offset. The worker
+        // acknowledges writes separately from flushes, and headers carry no audio.
+        const pendingPages: { end: number; seconds: number }[] = []
+        let nextSampleAt: number | undefined
+        let preSkip = 0
+        const fail = (error: Error) => {
+          firstFlush.reject(error)
+          if (session) this.fail(session, error)
         }
-        await this.replaceInputStream(inputStream)
-
-        const mimeType = resolveMimeType(options.preferredMimeTypes)
-        if (!this.mediaDestination) {
-          throw new Error('No MediaStreamDestination available')
-        }
-
-        const recorder = mimeType
-          ? new MediaRecorder(this.mediaDestination.stream, { mimeType })
-          : new MediaRecorder(this.mediaDestination.stream)
-        this.mediaRecorder = recorder
-
-        recorder.ondataavailable = (event) => {
-          if (!event.data || event.data.size === 0) {
-            return
+        writer = new OpfsWriter((bytes) => {
+          if (!session) return
+          session.bytes = bytes
+          session.lastFlush = performance.now()
+          while (pendingPages[0] && pendingPages[0].end <= bytes) {
+            session.flushedAudioSeconds = pendingPages.shift()!.seconds
           }
-          // Clone the chunk before persistence to avoid browser-specific Blob lifecycle issues.
-          const persistedChunkBlob = new Blob([event.data], {
-            type: event.data.type || mimeType || FALLBACK_MIME_TYPE,
-          })
-          const chunk: RecorderChunk = {
-            sequenceNumber: this.sequenceNumber,
-            timestamp: Date.now(),
-            blob: persistedChunkBlob,
-          }
-          this.sequenceNumber += 1
-          this.chunkPersistQueue = this.chunkPersistQueue.then(async () => {
-            try {
-              await this.callbacks.onChunk?.(chunk)
-            } catch (error) {
-              console.error('Failed to persist recording chunk', error)
-              throw error
-            }
-          })
-        }
-        recorder.onerror = this.handleRecorderError
-        recorder.onstop = () => {
-          void this.chunkPersistQueue.finally(() => {
-            this.setState('stopped')
-            this.stopResolve?.()
-            this.stopResolve = null
-          })
-        }
+          if (session.flushedAudioSeconds > 0) firstFlush.resolve()
+        }, fail)
+        stage = 'storage-open'
+        await writer.open(id)
 
-        void startAudio.play()
-        recorder.start(this.timesliceMs)
+        const source = new MediaStreamAudioTrackSource(
+          this.destination.stream.getAudioTracks()[0],
+          {
+            codec: 'opus',
+            quality,
+            transform: {
+              process: (sample) => {
+                // Mediabunny can drop input under load and fill timestamp gaps
+                // with silence later. Check the original timestamps first.
+                if (
+                  nextSampleAt !== undefined &&
+                  sample.timestamp - nextSampleAt > CAPTURE_GAP_SECONDS
+                ) {
+                  throw new Error('Audio capture gap exceeded the limit')
+                }
+                nextSampleAt = sample.timestamp + sample.duration
+                // The destination is mono. Mediabunny's ScriptProcessor path can
+                // duplicate it into two channels, so take one plane if needed.
+                // Its general resampler batches five seconds even at equal rates.
+                if (sample.numberOfChannels === 1) return sample
+                const mono = new Float32Array(sample.numberOfFrames)
+                sample.copyTo(mono, { planeIndex: 0, format: 'f32-planar' })
+                return new AudioSample({
+                  data: mono,
+                  format: 'f32-planar',
+                  numberOfChannels: 1,
+                  sampleRate: sample.sampleRate,
+                  timestamp: sample.timestamp,
+                })
+              },
+            },
+            onEncodedPacket: (packet) => {
+              if (session)
+                session.audioSeconds = packet.timestamp + packet.duration
+            },
+          }
+        )
+        void source.errorPromise.catch(fail)
+        output = new Output({
+          format: new OggOutputFormat({
+            maximumPageDuration: 0.5,
+            onPage: (data, position) => {
+              const header = new DataView(
+                data.buffer,
+                data.byteOffset,
+                data.byteLength
+              )
+              // Page zero contains OpusHead. Later granule positions count
+              // 48 kHz samples, including encoder delay recorded as pre-skip.
+              if (header.getUint32(18, true) === 0)
+                preSkip = header.getUint16(27 + data[26] + 10, true)
+              const seconds =
+                (Number(header.getBigInt64(6, true)) - preSkip) / SAMPLE_RATE
+              if (seconds <= 0) return
+              const end = position + data.byteLength
+              if (session && end - session.bytes > MAX_UNFLUSHED_BYTES) {
+                throw new Error('Unflushed recording data exceeded the limit')
+              }
+              pendingPages.push({ end, seconds })
+            },
+          }),
+          target: new StreamTarget(writer.stream),
+        })
+        output.addAudioTrack(source)
+        const now = performance.now()
+        session = {
+          id,
+          filename,
+          output,
+          source,
+          writer,
+          releaseLock,
+          bytes: 0,
+          lastFlush: now,
+          audioSeconds: 0,
+          flushedAudioSeconds: 0,
+          resumedAt: now,
+          audioSecondsAtResume: 0,
+        }
+        this.session = session
+        stage = 'first-flush'
+        await withTimeout(
+          output.start().then(() => firstFlush.promise),
+          STALL_TIMEOUT_MS,
+          'Audio did not reach local storage'
+        )
+        if (this.disposed || session.error)
+          throw session.error ?? new Error('Recorder is unavailable')
+        session.monitor = setInterval(
+          () => this.checkProgress(session!),
+          MONITOR_INTERVAL_MS
+        )
+        console.info('Recording started with Ogg Opus')
+        playSound('start')
         this.setState('recording')
-      } catch (e) {
+      } catch (error) {
+        console.error('Ogg recorder initialization failed', {
+          stage,
+          category: error instanceof Error ? error.name : 'Error',
+        })
+        this.session = undefined
+        // Cancel before terminating the worker so the stream can close and flush.
+        if (output) await this.cancelOutput(output)
+        writer?.dispose()
+        await this.closeAudioGraph()
+        await releaseLock?.()
         this.setState('idle')
-        throw e
+        throw error
       }
     })
   }
 
-  public async pause() {
-    if (this.disposed) {
-      return
+  /** Detect stalled capture or storage even when neither reports an error. */
+  private checkProgress(session: Session) {
+    if (this.state !== 'recording') return
+    const now = performance.now()
+    const elapsed = now - session.resumedAt
+    const encoded = (session.audioSeconds - session.audioSecondsAtResume) * 1000
+    if (
+      now - session.lastFlush > STALL_TIMEOUT_MS ||
+      elapsed - encoded > STALL_TIMEOUT_MS ||
+      (this.inputMutedSince !== undefined &&
+        now - this.inputMutedSince > STALL_TIMEOUT_MS)
+    ) {
+      console.warn('Recording capture stalled', {
+        encodingLagSeconds: Math.round((elapsed - encoded) / 1000),
+        persistenceLagSeconds: Math.round(
+          session.audioSeconds - session.flushedAudioSeconds
+        ),
+      })
+      this.fail(
+        session,
+        new Error('Microphone capture or recording storage stopped progressing')
+      )
     }
+  }
+
+  private fail(session: Session, error: Error) {
+    if (session !== this.session || session.error) return
+    session.error = error
+    if (this.state === 'recording' || this.state === 'paused') {
+      this.setState('stopping')
+    }
+    void this.enqueue(async () => {
+      if (session === this.session) await this.finish(session, true)
+    })
+  }
+
+  async pause() {
     await this.enqueue(async () => {
-      if (this.disposed) {
-        return
-      }
-      if (!this.mediaRecorder || this.state !== 'recording') {
-        return
-      }
-      this.mediaRecorder.pause()
-      void stopAudio.play()
+      if (!this.session || this.state !== 'recording') return
+      this.session.source.pause()
+      playSound('stop')
       this.setState('paused')
     })
   }
 
-  public async resume() {
-    if (this.disposed) {
-      return
-    }
+  async resume() {
     await this.enqueue(async () => {
-      if (this.disposed) {
-        return
-      }
-      if (!this.mediaRecorder || this.state !== 'paused') {
-        return
-      }
-
-      void startAudio.play()
-      this.mediaRecorder.resume()
+      if (!this.session || this.state !== 'paused') return
+      // Start a new watchdog window so time spent paused does not count as lag.
+      this.session.resumedAt = performance.now()
+      this.session.lastFlush = this.session.resumedAt
+      this.session.audioSecondsAtResume = this.session.audioSeconds
+      playSound('start')
+      this.session.source.resume()
       this.setState('recording')
     })
   }
 
-  public async switchInput(deviceId: string) {
-    if (this.disposed) {
-      return
-    }
+  async switchInput(deviceId?: string) {
     await this.enqueue(async () => {
-      if (this.disposed) {
-        return
-      }
-      await this.audioInputManager.selectDevice(deviceId)
-      const nextStream = await this.audioInputManager.acquireStream(deviceId)
-      if (this.disposed) {
-        this.stopStreamTracks(nextStream)
-        return
-      }
-      await this.replaceInputStream(nextStream)
+      if (!this.session || this.disposed) return
+      await this.connectInput(await this.inputs.acquireStream(deviceId))
     })
   }
 
-  public async stop() {
-    if (this.disposed) {
-      return
+  async stop() {
+    return this.enqueue(async () =>
+      this.session ? this.finish(this.session, false) : false
+    )
+  }
+
+  private async cancelOutput(output: Output) {
+    try {
+      await withTimeout(
+        output.cancel(),
+        FINALIZE_TIMEOUT_MS,
+        'Recording cancellation timed out'
+      )
+    } catch {
+      console.warn('Recording output could not be cancelled cleanly')
     }
-    await this.enqueue(async () => {
-      if (this.disposed) {
-        return
-      }
-      if (
-        !this.mediaRecorder ||
-        (this.state !== 'recording' && this.state !== 'paused')
-      ) {
-        return
-      }
-      if (this.state === 'recording') {
-        void stopAudio.play()
-      }
+  }
 
-      this.setState('stopping')
+  /**
+   * Drain capture and close the writer before inspecting the on-disk audio.
+   * If finalization fails, still publish any valid prefix as an interrupted recording.
+   */
+  private async finish(session: Session, interrupted: boolean) {
+    const wasRecording = this.state === 'recording'
+    this.setState('stopping')
+    clearInterval(session.monitor)
+    let error = session.error
+    let result: RecordingResult = null
+    try {
+      session.source.close()
+      await withTimeout(
+        session.output.finalize(),
+        FINALIZE_TIMEOUT_MS,
+        'Recording finalization timed out'
+      )
+    } catch (reason) {
+      error ??=
+        reason instanceof Error
+          ? reason
+          : new Error('Recording finalization failed')
+      session.writer.dispose()
+      await this.cancelOutput(session.output)
+    } finally {
+      session.writer.dispose()
+      await this.closeAudioGraph()
+    }
 
-      await new Promise<void>((resolve) => {
-        this.stopResolve = resolve
-        try {
-          this.mediaRecorder?.stop()
-        } catch {
-          this.stopResolve = null
-          resolve()
-        }
+    try {
+      const file = await openRecording(session.id)
+      result = await inspectRecording(file, session.filename)
+      if (result && result.file.size !== file.size) {
+        error ??= new Error('Recording ended with an incomplete Ogg page')
+      }
+    } catch (reason) {
+      error ??=
+        reason instanceof Error
+          ? reason
+          : new Error('Recording could not be read')
+    } finally {
+      this.session = undefined
+      // Publishing the result can start an upload that needs the same lock.
+      await session.releaseLock()
+    }
+    if (!result) error ??= new Error('No complete audio was found')
+    const failure = error ?? session.error
+    if (failure) {
+      console.error('Recording interrupted', { category: failure.name })
+      this.callbacks.onError(failure)
+    }
+    if (result) {
+      console.info('Recording audio saved', {
+        durationDifferenceSeconds: Math.round(
+          session.audioSeconds - result.durationMs / 1000
+        ),
       })
-    })
+    }
+    this.callbacks.onFinished(
+      session.id,
+      result,
+      interrupted || Boolean(failure)
+    )
+    this.setState(failure ? 'error' : 'stopped')
+    if (wasRecording && !this.disposed) playSound('stop')
+    return !failure
   }
 
-  public async dispose() {
-    if (this.disposed) {
-      return
-    }
+  async dispose() {
+    if (this.disposed) return
     this.disposed = true
-
-    await this.enqueue(async () => {
-      this.stopResolve?.()
-      this.stopResolve = null
-
-      if (this.mediaRecorder) {
-        this.mediaRecorder.ondataavailable = null
-        this.mediaRecorder.onerror = null
-        this.mediaRecorder.onstop = null
-        if (this.mediaRecorder.state !== 'inactive') {
-          try {
-            this.mediaRecorder.stop()
-          } catch {
-            // Ignore stop failures during disposal.
-          }
-        }
-      }
-      this.mediaRecorder = null
-
-      this.sourceNode?.disconnect()
-      this.sourceNode = null
-
-      this.stopAllInputStreams()
-      this.currentInputStream = null
-
-      this.inputGainNode?.disconnect()
-      this.inputGainNode = null
-      this.analyserNode?.disconnect()
-      this.analyserNode = null
-      this.stopStreamTracks(this.mediaDestination?.stream ?? null)
-      this.mediaDestination?.disconnect()
-      this.mediaDestination = null
-
-      if (this.audioContext) {
-        await this.audioContext.close()
-        this.audioContext = null
-      }
-
-      this.setState('idle')
-    })
-
     document.removeEventListener(
       'visibilitychange',
       this.handleVisibilityChange
     )
+    await this.enqueue(async () => {
+      if (this.session) await this.finish(this.session, true)
+    })
   }
 }

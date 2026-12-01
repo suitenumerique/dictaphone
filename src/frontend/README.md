@@ -28,3 +28,22 @@ export default {
 - Replace `plugin:@typescript-eslint/recommended` to `plugin:@typescript-eslint/recommended-type-checked` or `plugin:@typescript-eslint/strict-type-checked`
 - Optionally add `plugin:@typescript-eslint/stylistic-type-checked`
 - Install [eslint-plugin-react](https://github.com/jsx-eslint/eslint-plugin-react) and add `plugin:react/recommended` & `plugin:react/jsx-runtime` to the `extends` list
+
+## Manual validation for web recording
+
+Use a disposable browser profile against a test deployment over HTTPS or localhost. Record the browser version, OS, and whether the browser granted persistent storage. Repeat on Chrome or Edge, Firefox desktop, Safari on macOS and iOS, and Chrome on Android. On a browser without native Opus encoding or worker OPFS access, verify that the recording page explains the limitation and capture never starts.
+
+1. Record a signal with an audible marker once per second. Pause, resume, and switch between two microphones. Check the level meter and timer. Confirm that the audio PUT begins only after stop and the uploaded recording can be processed by the backend.
+2. Run a three-hour session with the same signal. Sample browser CPU and memory for the tab and worker every 15 minutes. Verify that memory use levels off, that auto-split runs at the configured limit, and that both parts can be decoded.
+3. In separate runs, reload, navigate away, crash the recording tab, and forcibly terminate the browser process. Reopen the same profile and use the recordings list to download and retry the saved audio. Repeat abrupt termination at different points between flushes. Record the cutoff time and last intact marker, then report tail loss with the median and maximum. The normal-operation target is approximately one to three seconds.
+4. Repeat while the tab is backgrounded, while the device is locked, under CPU contention, and after disconnecting the active microphone. Check the decoded marker sequence for gaps and verify that a sustained capture failure leaves an interruption message and any recoverable audio.
+5. On a disposable profile with limited disk or origin quota, verify startup rejection, the warning and clean stop as storage fills, and recovery after an actual quota error. Confirm previous recordings remain available.
+6. Keep the recordings list open in a second tab while the first records. Check that the active file is hidden, then that it appears after a crash. Retry or discard from one tab and confirm the other cannot simultaneously act on the same file.
+7. With the previous release, leave an IndexedDB recording waiting for upload and interrupt another during capture. Upgrade the same origin and profile, then verify both can still be downloaded or uploaded from the recordings list.
+
+For each downloaded test file, verify the duration and mono Opus stream and run a full decode. Compare the decoded markers with the input signal to distinguish gaps from tail loss.
+
+```sh
+ffprobe -v error -show_entries stream=codec_name,channels,sample_rate:format=duration -of json recording.ogg
+ffmpeg -v error -xerror -i recording.ogg -f null -
+```

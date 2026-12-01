@@ -4,7 +4,6 @@ import { DBSchema, IDBPDatabase, openDB } from 'idb'
 const DATABASE_NAME = 'audio-recorder'
 const DATABASE_VERSION = 2
 const CHUNKS_STORE = 'chunks'
-const LEGACY_RECORDINGS_STORE = 'recordings'
 const BY_RECORDING_SEQUENCE_INDEX = 'byRecordingSequence'
 const BY_RECORDING_TIMESTAMP_INDEX = 'byRecordingTimestamp'
 
@@ -21,66 +20,12 @@ export interface RecorderDatabaseSchema extends DBSchema {
   }
 }
 
-type UpgradeDatabaseWithLegacySupport = IDBPDatabase<RecorderDatabaseSchema> & {
-  deleteObjectStore(name: string): void
-  objectStoreNames: DOMStringList
-}
-
-export const isQuotaExceededError = (error: unknown): boolean => {
-  if (!(error instanceof DOMException || error instanceof Error)) {
-    return false
-  }
-
-  return (
-    error.name === 'QuotaExceededError' ||
-    error.name === 'NS_ERROR_DOM_QUOTA_REACHED'
-  )
-}
-
 /**
  * IndexedDB-based chunk store for audio recordings.
  * Helps to keep memory usage low and data safe in regards to browser crashes, etc.
  */
 export class IndexedDbChunkStore {
   private dbPromise: Promise<IDBPDatabase<RecorderDatabaseSchema>> | null = null
-  private activeRecordingId: string | null = null
-
-  public setActiveRecording(recordingId: string) {
-    this.activeRecordingId = recordingId
-  }
-
-  /**
-   * Tries to enable persistent storage, but does not treat rejection as fatal.
-   * Browsers may return false without showing any prompt.
-   */
-  public async ensurePersistentStorage(): Promise<'granted' | 'best-effort'> {
-    if (!navigator.storage?.persisted) {
-      return 'best-effort'
-    }
-
-    try {
-      const persisted = await navigator.storage.persisted()
-      if (persisted) {
-        return 'granted'
-      }
-    } catch (error) {
-      console.error('Error checking persistent storage status:', error)
-      return 'best-effort'
-    }
-
-    if (!navigator.storage?.persist) {
-      return 'best-effort'
-    }
-
-    try {
-      const granted = await navigator.storage.persist()
-      return granted ? 'granted' : 'best-effort'
-    } catch (error) {
-      console.error('Error requesting persistent storage permission:', error)
-      return 'best-effort'
-    }
-  }
-
   public async openDatabase() {
     if (!this.dbPromise) {
       this.dbPromise = openDB<RecorderDatabaseSchema>(
@@ -88,7 +33,6 @@ export class IndexedDbChunkStore {
         DATABASE_VERSION,
         {
           upgrade(db) {
-            const upgradeDb = db as UpgradeDatabaseWithLegacySupport
             if (!db.objectStoreNames.contains(CHUNKS_STORE)) {
               const chunksStore = db.createObjectStore(CHUNKS_STORE, {
                 keyPath: 'id',
@@ -103,10 +47,6 @@ export class IndexedDbChunkStore {
                 'timestamp',
               ])
             }
-
-            if (upgradeDb.objectStoreNames.contains(LEGACY_RECORDINGS_STORE)) {
-              upgradeDb.deleteObjectStore(LEGACY_RECORDINGS_STORE)
-            }
           },
           blocked() {
             console.error('IndexedDB open is blocked')
@@ -117,35 +57,28 @@ export class IndexedDbChunkStore {
     return this.dbPromise
   }
 
-  public async saveChunk(
-    blob: Blob,
-    sequenceNumber: number,
-    timestamp: number,
-    recordingId = this.activeRecordingId
-  ) {
-    if (!recordingId) {
-      throw new Error('No active recording id configured for chunk persistence')
-    }
-
+  /** Read just the first chunk of each recording, including entries without metadata. */
+  public async listRecordings() {
     const db = await this.openDatabase()
-    const tx = db.transaction(CHUNKS_STORE, 'readwrite')
-
-    const chunk: StoredChunk = {
-      recordingId,
-      sequenceNumber,
-      timestamp,
-      blob,
+    const tx = db.transaction(CHUNKS_STORE, 'readonly')
+    const index = tx.store.index(BY_RECORDING_SEQUENCE_INDEX)
+    const recordings: {
+      recordingId: string
+      timestamp: number
+      mimeType: string
+    }[] = []
+    let cursor = await index.openCursor()
+    while (cursor) {
+      const { recordingId, timestamp, blob } = cursor.value
+      recordings.push({ recordingId, timestamp, mimeType: blob.type })
+      // Jump past all sequence keys for this recording.
+      cursor = await cursor.continue([recordingId, Infinity])
     }
-    await tx.store.put(chunk)
-
     await tx.done
+    return recordings
   }
 
-  public async *getChunkStream(recordingId = this.activeRecordingId) {
-    if (!recordingId) {
-      throw new Error('No active recording id configured for chunk stream')
-    }
-
+  public async *getChunkStream(recordingId: string) {
     // Do not keep one transaction open across `yield`.
     // IndexedDB auto-commits transactions once control returns to the event loop,
     // which makes `cursor.continue()` fail on the next pull.
@@ -165,11 +98,7 @@ export class IndexedDbChunkStore {
     }
   }
 
-  public async deleteChunks(recordingId = this.activeRecordingId) {
-    if (!recordingId) {
-      throw new Error('No active recording id configured for deleteChunks')
-    }
-
+  public async clearRecording(recordingId: string) {
     const db = await this.openDatabase()
     const tx = db.transaction(CHUNKS_STORE, 'readwrite')
     const index = tx.store.index(BY_RECORDING_SEQUENCE_INDEX)
@@ -183,18 +112,6 @@ export class IndexedDbChunkStore {
     }
 
     await tx.done
-  }
-
-  public async clearRecording(recordingId = this.activeRecordingId) {
-    if (!recordingId) {
-      throw new Error('No active recording id configured for clearRecording')
-    }
-
-    await this.deleteChunks(recordingId)
-
-    if (this.activeRecordingId === recordingId) {
-      this.activeRecordingId = null
-    }
   }
 
   private async getFirstChunkAtOrAfter(

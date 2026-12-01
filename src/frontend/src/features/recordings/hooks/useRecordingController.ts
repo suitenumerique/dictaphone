@@ -1,671 +1,344 @@
 import { useConfig } from '@/api/useConfig.ts'
+import { AudioInputManager } from '@/features/recordings/recorder'
 import {
-  AudioInputManager,
-  IndexedDbChunkStore,
-  isQuotaExceededError,
-  RecorderLifecycleState,
+  ALL_OGG_MIME_TYPES,
+  OGG_MIME_TYPE,
+} from '@/features/recordings/recorder/opfs'
+import {
   RecorderManager,
-  StoredRecording,
-} from '@/features/recordings/recorder'
+  supportsOpusRecording,
+} from '@/features/recordings/recorder/RecorderManager'
+import {
+  estimateRecordingCapacity,
+  requestPersistentStorage,
+  STORAGE_CHECK_INTERVAL_MS,
+} from '@/features/recordings/recorder/RecordingStorageMonitor'
+import type { RecorderLifecycleState } from '@/features/recordings/recorder/types'
 import { useLocalRecordingsStore } from '@/features/recordings/store/useLocalRecordingsStore.ts'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
 import { useSettingsStore } from '@/features/settings/settingsStore'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
-const PREFERRED_MIME_TYPES = [
-  'audio/ogg;codecs=opus',
-  'audio/webm;codecs=opus',
-  'audio/mp4',
-  'audio/webm',
-]
-
-const getExtensionFromMimeType = (mimeType: string) => {
-  if (mimeType.includes('ogg')) {
-    return 'ogg'
-  }
-  if (mimeType.includes('mp4')) {
-    return 'mp4'
-  }
-  return 'webm'
-}
-
-const RECORDING_CHUNK_TIMESLICE_MS = 10_000
-const MIN_FREE_BYTES = 20 * 1024 * 1024
-
-type RecordingControllerState = {
-  recorderState: RecorderLifecycleState
-  selectedAudioInputId: string
-  audioInputs: MediaDeviceInfo[]
-  recordingDurationMs: number
-  analyserNode: AnalyserNode | null
-  recordingError: string | null
-  currentRecordingId: string | null
-}
-
-type RecordingController = RecordingControllerState & {
-  canPauseOrStop: boolean
-  isPaused: boolean
-  startRecording: () => Promise<void>
-  pauseRecording: () => Promise<void>
-  resumeRecording: () => Promise<void>
-  stopAndDispose: () => Promise<void>
-  switchAudioInput: (deviceId: string) => Promise<void>
-}
-
-export const useRecordingController = (
-  autoStart = false
-): RecordingController => {
+/**
+ * Connects the recording UI to the recorder lifecycle and the local upload queue.
+ * The UI timer tracks elapsed capture time. The queue receives the duration
+ * and byte count from the inspected file after recording stops.
+ */
+export function useRecordingController(autoStart = false) {
   const { t } = useTranslation(['record'])
   const { data: appConfig } = useConfig()
-  const chunkStoreRef = useRef<IndexedDbChunkStore | null>(null)
-  const audioInputManagerRef = useRef<AudioInputManager | null>(null)
   const recorderRef = useRef<RecorderManager | null>(null)
-  const activeRecordingIdRef = useRef<string | null>(null)
-  const durationTimerRef = useRef<number | null>(null)
-  const startedAtRef = useRef<number | null>(null)
-  const accumulatedDurationMsRef = useRef(0)
-  const autoSplitInFlightRef = useRef(false)
-  const isUnmountedRef = useRef(false)
-  const lowStorageAlertShownRef = useRef(false)
+  const inputsRef = useRef<AudioInputManager | null>(null)
+  const startingRef = useRef(false)
+  const splitInFlight = useRef(false)
+  const startedAt = useRef<number | null>(null)
+  const accumulatedMs = useRef(0)
+  const [recorderState, setRecorderState] =
+    useState<RecorderLifecycleState>('idle')
+  const [selectedAudioInputId, setSelectedAudioInputId] = useState('')
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([])
+  const [recordingDurationMs, setRecordingDurationMs] = useState(0)
+  const [analyserNode, setAnalyserNode] = useState<AnalyserNode | null>(null)
+  const [recordingError, setRecordingError] = useState<string | null>(null)
+  const [recordingWarning, setRecordingWarning] = useState<string | null>(null)
 
-  const [state, setState] = useState<RecordingControllerState>({
-    recorderState: 'idle',
-    selectedAudioInputId: '',
-    audioInputs: [],
-    recordingDurationMs: 0,
-    analyserNode: null,
-    recordingError: null,
-    currentRecordingId: null,
-  })
-
-  const stopRecording = useCallback(async () => {
-    const recorder = recorderRef.current
-    const recordingId = activeRecordingIdRef.current
-    if (!recorder || !recordingId) {
-      return
-    }
-
-    await recorder.stop()
-
-    if (startedAtRef.current !== null) {
-      accumulatedDurationMsRef.current += Date.now() - startedAtRef.current
-      startedAtRef.current = null
-    }
-
-    useLocalRecordingsStore.getState().updateRecording(recordingId, {
-      status: 'stopped',
-      durationMs: accumulatedDurationMsRef.current,
-    })
-
-    activeRecordingIdRef.current = null
-    setState((current) => ({
-      ...current,
-      currentRecordingId: null,
-      analyserNode: null,
-    }))
-  }, [])
-
-  const checkAvailableStorage = useCallback(async () => {
-    if (!navigator.storage?.estimate) {
-      return
-    }
-
-    let remaining = MIN_FREE_BYTES * 2
-    try {
-      const { usage = 0, quota = 0 } = await navigator.storage.estimate()
-      remaining = quota - usage
-    } catch (error) {
-      console.error('Failed to estimate storage.', error)
-      return
-    }
-
-    if (
-      remaining > 0 &&
-      remaining < MIN_FREE_BYTES &&
-      !lowStorageAlertShownRef.current
-    ) {
-      lowStorageAlertShownRef.current = true
-      window.setTimeout(() => {
-        void stopRecording().catch((error) => {
-          console.error(
-            'Failed to stop recording after low storage alert.',
-            error
-          )
-        })
-      }, 0)
-      window.alert(t('record:alerts.lowStorage'))
-    }
-  }, [stopRecording, t])
-
-  const ensureManagers = useCallback(() => {
-    if (isUnmountedRef.current) {
-      return
-    }
-
-    if (
-      chunkStoreRef.current &&
-      audioInputManagerRef.current &&
-      recorderRef.current &&
-      !recorderRef.current.isDisposed()
-    ) {
-      return
-    }
-
-    const chunkStore = new IndexedDbChunkStore()
-    const audioInputManager = new AudioInputManager()
-    const recorder = new RecorderManager(audioInputManager, {
-      onChunk: async (chunk) => {
-        const recordingId = activeRecordingIdRef.current
-        if (!recordingId) {
-          return
+  useEffect(() => {
+    const inputs = new AudioInputManager()
+    const recorder = new RecorderManager(inputs, {
+      onStateChange: (nextState) => {
+        if (recorderRef.current !== recorder) return
+        const now = performance.now()
+        if (nextState === 'recording') {
+          startedAt.current ??= now
+        } else if (startedAt.current !== null) {
+          accumulatedMs.current += now - startedAt.current
+          startedAt.current = null
+          setRecordingDurationMs(accumulatedMs.current)
         }
-
-        try {
-          await chunkStore.saveChunk(
-            chunk.blob,
-            chunk.sequenceNumber,
-            chunk.timestamp,
-            recordingId
-          )
-        } catch (error) {
-          console.error('Error saving chunk to store', error)
-          await stopRecording()
-          if (isQuotaExceededError(error)) {
-            window.alert(t('record:alerts.storageQuotaExceeded'))
-          } else {
-            window.alert(t('record:alerts.unkownError'))
-          }
-          throw error
-        }
-
-        useLocalRecordingsStore.getState().updateRecording(recordingId, {
-          chunkCount: chunk.sequenceNumber + 1,
-          totalBytes:
-            (useLocalRecordingsStore.getState().getRecordingById(recordingId)
-              ?.totalBytes ?? 0) + chunk.blob.size,
-        })
-
-        await checkAvailableStorage()
+        setRecorderState(nextState)
+        setAnalyserNode(
+          nextState === 'recording' || nextState === 'paused'
+            ? recorder.getAnalyserNode()
+            : null
+        )
       },
-      onStateChange: (recorderState) => {
-        setState((current) => ({ ...current, recorderState }))
-
-        const activeId = activeRecordingIdRef.current
-        if (
-          activeId &&
-          (recorderState === 'recording' || recorderState === 'paused')
-        ) {
-          useLocalRecordingsStore.getState().updateRecording(activeId, {
-            status: recorderState,
+      onFinished: (id, result, interrupted) => {
+        const store = useLocalRecordingsStore.getState()
+        if (result) {
+          // A clean stop enters the upload queue. Interrupted audio stays local
+          // until the user chooses to retry it from the recordings list.
+          store.updateRecording(id, {
+            status: interrupted ? 'exited' : 'stopped',
+            totalBytes: result.file.size,
+            durationMs: result.durationMs,
           })
+        } else {
+          // Forget the in-memory row only. Discovery can retry reading the file.
+          store.forgetRecording(id)
         }
-
-        if (recorderState === 'recording') {
-          if (startedAtRef.current === null) {
-            startedAtRef.current = Date.now()
-          }
-
-          if (durationTimerRef.current === null) {
-            durationTimerRef.current = window.setInterval(() => {
-              const startedAt = startedAtRef.current
-              const runningDuration = startedAt ? Date.now() - startedAt : 0
-              const durationMs =
-                accumulatedDurationMsRef.current + runningDuration
-
-              if (activeId) {
-                useLocalRecordingsStore.getState().updateRecording(activeId, {
-                  durationMs,
-                })
-              }
-
-              setState((currentState) => ({
-                ...currentState,
-                recordingDurationMs: durationMs,
-              }))
-            }, 250)
-          }
-          return
-        }
-
-        if (startedAtRef.current !== null) {
-          accumulatedDurationMsRef.current += Date.now() - startedAtRef.current
-          startedAtRef.current = null
-        }
-
-        if (durationTimerRef.current !== null) {
-          window.clearInterval(durationTimerRef.current)
-          durationTimerRef.current = null
-        }
-
-        if (activeId && recorderState === 'stopped') {
-          useLocalRecordingsStore.getState().updateRecording(activeId, {
-            status: 'stopped',
-            durationMs: accumulatedDurationMsRef.current,
-          })
-        }
-
-        setState((currentState) => ({
-          ...currentState,
-          recordingDurationMs: accumulatedDurationMsRef.current,
-        }))
+        if (recorderRef.current === recorder && result)
+          setRecordingDurationMs(result.durationMs)
       },
       onError: (error) => {
-        setState((current) => ({
-          ...current,
-          recordingError: error.message,
-        }))
+        if (recorderRef.current !== recorder) return
+        setRecordingError(
+          error instanceof DOMException && error.name === 'QuotaExceededError'
+            ? t('record:alerts.storageQuotaExceeded')
+            : t('record:errors.recordingInterrupted')
+        )
       },
     })
-
-    chunkStoreRef.current = chunkStore
-    audioInputManagerRef.current = audioInputManager
     recorderRef.current = recorder
-  }, [checkAvailableStorage, stopRecording, t])
-
-  useEffect(() => {
-    isUnmountedRef.current = false
-    ensureManagers()
-
-    const chunkStore = chunkStoreRef.current!
-    const audioInputManager = audioInputManagerRef.current!
-
-    let active = true
-    void (async () => {
-      try {
-        await chunkStore.openDatabase()
-      } catch (error) {
-        if (!active) {
-          return
-        }
-        console.error('Failed to open recordings IndexedDB database', error)
-        setState((current) => ({
-          ...current,
-          recordingError: t('record:errors.storageInitializationFailed'),
-        }))
-      }
-    })()
-
-    const unsubscribeAudioInputs = audioInputManager.subscribe((devices) => {
-      setState((current) => {
-        const selectedAudioInputId =
-          current.selectedAudioInputId &&
-          devices.some((d) => d.deviceId === current.selectedAudioInputId)
-            ? current.selectedAudioInputId
-            : (devices[0]?.deviceId ?? '')
-
-        return {
-          ...current,
-          selectedAudioInputId,
-          audioInputs: devices,
-        }
-      })
+    inputsRef.current = inputs
+    const unsubscribe = inputs.subscribe((devices) => {
+      setAudioInputs(devices)
+      setSelectedAudioInputId((id) =>
+        devices.some((device) => device.deviceId === id)
+          ? id
+          : (devices[0]?.deviceId ?? '')
+      )
     })
-
     return () => {
-      isUnmountedRef.current = true
-      active = false
-      unsubscribeAudioInputs()
-      if (durationTimerRef.current !== null) {
-        window.clearInterval(durationTimerRef.current)
-      }
-
-      const recorder = recorderRef.current
-      const audioInputManager = audioInputManagerRef.current
-
       recorderRef.current = null
-      audioInputManagerRef.current = null
-      chunkStoreRef.current = null
-
-      void recorder?.dispose()
-      audioInputManager?.dispose()
+      inputsRef.current = null
+      unsubscribe()
+      void recorder.dispose().finally(() => inputs.dispose())
     }
-  }, [ensureManagers, t])
+  }, [t])
 
   useEffect(() => {
-    const flushCurrentChunk = () => {
-      const recorder = recorderRef.current
-      if (!recorder) {
-        return
+    if (recorderState !== 'recording') return
+    const timer = window.setInterval(() => {
+      if (startedAt.current !== null) {
+        setRecordingDurationMs(
+          accumulatedMs.current + performance.now() - startedAt.current
+        )
       }
-      recorder.requestDataFlush()
-      void recorder.flushPendingChunks()
-    }
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        flushCurrentChunk()
-      }
-    }
-
-    window.addEventListener('pagehide', flushCurrentChunk)
-    window.addEventListener('beforeunload', flushCurrentChunk)
-    document.addEventListener('visibilitychange', onVisibilityChange)
-
-    return () => {
-      window.removeEventListener('pagehide', flushCurrentChunk)
-      window.removeEventListener('beforeunload', flushCurrentChunk)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-    }
-  }, [])
+    }, 250)
+    return () => window.clearInterval(timer)
+  }, [recorderState])
 
   const startRecording = useCallback(async () => {
-    if (isUnmountedRef.current) {
-      return
-    }
-
-    ensureManagers()
-    if (isUnmountedRef.current) {
-      return
-    }
-
-    const chunkStore = chunkStoreRef.current
-    const audioInputManager = audioInputManagerRef.current
     const recorder = recorderRef.current
-    if (!chunkStore || !audioInputManager || !recorder) {
+    const inputs = inputsRef.current
+    if (
+      !recorder ||
+      !inputs ||
+      startingRef.current ||
+      !['idle', 'stopped', 'error'].includes(recorder.getState())
+    )
       return
-    }
-    const isStaleRecorder = () =>
-      isUnmountedRef.current ||
-      recorderRef.current !== recorder ||
-      recorder.isDisposed()
 
-    lowStorageAlertShownRef.current = false
-    accumulatedDurationMsRef.current = 0
-    startedAtRef.current = null
-    setState((current) => ({
-      ...current,
-      recorderState: 'starting',
-      recordingDurationMs: 0,
-      recordingError: null,
-    }))
-
-    const audioPermissionState = await audioInputManager.getPermissionState()
-    if (isStaleRecorder()) {
-      return
-    }
-    if (audioPermissionState === 'denied') {
-      setState((current) => ({
-        ...current,
-        recorderState: 'idle',
-        recordingError: t('record:errors.microphonePermissionDenied'),
-      }))
-      return
-    }
-
-    if (audioPermissionState === 'prompt') {
-      const granted = await audioInputManager.requestPermission()
-      if (isStaleRecorder()) {
-        return
-      }
-      if (!granted) {
-        setState((current) => ({
-          ...current,
-          recorderState: 'idle',
-          recordingError: t('record:errors.microphonePermissionRequired'),
-        }))
-        return
-      }
-    }
-
-    await chunkStore.ensurePersistentStorage()
-
-    if (isStaleRecorder()) {
-      return
-    }
-
-    const recordingId = crypto.randomUUID()
-    const createdAt = Date.now()
-    const initialRecording: StoredRecording = {
-      id: recordingId,
-      createdAt,
-      updatedAt: createdAt,
-      mimeType: PREFERRED_MIME_TYPES[0],
-      status: 'recording',
-      chunkCount: 0,
-      totalBytes: 0,
-      durationMs: 0,
-      uploadProgress: 0,
-      uploadError: null,
-      filename: '',
-      source: 'web_recording',
-      language: useSettingsStore.getState().newTranscriptionLanguage ?? 'fr',
-    }
-    useLocalRecordingsStore.getState().upsertRecording(initialRecording)
-
-    activeRecordingIdRef.current = recordingId
-    chunkStore.setActiveRecording(recordingId)
-    setState((current) => ({
-      ...current,
-      currentRecordingId: recordingId,
-    }))
-
+    startingRef.current = true
+    let recordingId: string | undefined
+    const isCurrent = () => recorderRef.current === recorder
+    setRecorderState('starting')
+    setRecordingDurationMs(0)
+    setRecordingError(null)
+    setRecordingWarning(null)
+    accumulatedMs.current = 0
+    startedAt.current = null
     try {
-      await recorder.start({
-        preferredMimeTypes: PREFERRED_MIME_TYPES,
-        timesliceMs: RECORDING_CHUNK_TIMESLICE_MS,
-        deviceId: state.selectedAudioInputId || undefined,
-      })
-      if (isStaleRecorder()) {
-        await chunkStore.clearRecording(recordingId)
-        useLocalRecordingsStore.getState().removeRecording(recordingId)
-        if (activeRecordingIdRef.current === recordingId) {
-          activeRecordingIdRef.current = null
-        }
-        setState((current) =>
-          current.currentRecordingId === recordingId
-            ? { ...current, currentRecordingId: null, analyserNode: null }
-            : current
-        )
+      if (!(await supportsOpusRecording())) {
+        if (isCurrent())
+          setRecordingError(t('record:errors.unsupportedRecording'))
         return
       }
-      setState((current) => ({
-        ...current,
-        analyserNode: recorder.getAnalyserNode(),
-      }))
-
-      const resolvedMimeType = recorder.getMimeType()
-      if (!resolvedMimeType) {
-        throw new Error('No supported MIME type found')
+      const formats = appConfig?.audio_recording
+      if (
+        (formats?.allowed_extensions &&
+          !formats.allowed_extensions.includes('.ogg')) ||
+        (formats?.allowed_mimetypes &&
+          !formats.allowed_mimetypes.some((mime) =>
+            ALL_OGG_MIME_TYPES.has(mime as any)
+          ))
+      ) {
+        if (isCurrent())
+          setRecordingError(t('record:errors.recordingFormatDisabled'))
+        return
       }
-      useLocalRecordingsStore.getState().updateRecording(recordingId, {
-        mimeType: resolvedMimeType,
+      const capacity = await estimateRecordingCapacity(0)
+      if (!isCurrent()) return
+      if (capacity?.level === 'stop') {
+        setRecordingError(t('record:errors.insufficientRecordingStorage'))
+        return
+      }
+      if (capacity?.level === 'warn')
+        setRecordingWarning(
+          t('record:alerts.recordingStorageWarning', {
+            count: capacity.minutes,
+          })
+        )
+
+      const permission = await inputs.getPermissionState()
+      if (!isCurrent()) return
+      if (permission === 'denied') {
+        setRecordingError(t('record:errors.microphonePermissionDenied'))
+        return
+      }
+      if (permission === 'prompt' && !(await inputs.requestPermission())) {
+        if (isCurrent())
+          setRecordingError(t('record:errors.microphonePermissionRequired'))
+        return
+      }
+      if (!isCurrent()) return
+
+      requestPersistentStorage()
+      recordingId = crypto.randomUUID()
+      const createdAt = Date.now()
+      // @ts-expect-error bad inference on formatDateTimeStatic
+      const filename = `${t('record:recordingPrefix')} ${t('shared:utils.formatDateTimeStatic', { value: createdAt })}.ogg`
+      useLocalRecordingsStore.getState().upsertRecording({
+        id: recordingId,
+        storage: 'opfs',
+        createdAt,
+        updatedAt: createdAt,
+        filename,
+        mimeType: OGG_MIME_TYPE,
         status: 'recording',
+        chunkCount: 0,
+        totalBytes: 0,
+        durationMs: 0,
         uploadProgress: 0,
         uploadError: null,
-        // @ts-expect-error bad inference on formatDateTimeStatic
-        filename: `${t('record:recordingPrefix')} ${t('shared:utils.formatDateTimeStatic', { value: createdAt })}.${getExtensionFromMimeType(resolvedMimeType)}`,
+        source: 'web_recording',
+        language: useSettingsStore.getState().newTranscriptionLanguage ?? 'fr',
       })
+      await recorder.start(
+        recordingId,
+        filename,
+        selectedAudioInputId || undefined
+      )
     } catch (error) {
-      if (isStaleRecorder()) {
-        await chunkStore.clearRecording(recordingId)
-        useLocalRecordingsStore.getState().removeRecording(recordingId)
-        if (activeRecordingIdRef.current === recordingId) {
-          activeRecordingIdRef.current = null
-        }
-        setState((current) =>
-          current.currentRecordingId === recordingId
-            ? { ...current, currentRecordingId: null, analyserNode: null }
-            : current
+      if (recordingId)
+        useLocalRecordingsStore.getState().forgetRecording(recordingId)
+      if (isCurrent()) {
+        setRecordingError(
+          error instanceof DOMException && error.name === 'QuotaExceededError'
+            ? t('record:errors.insufficientRecordingStorage')
+            : error instanceof DOMException &&
+                error.name === 'NotSupportedError'
+              ? t('record:errors.unsupportedRecording')
+              : t('record:errors.recordingFailed')
         )
-        return
       }
-      setState((current) => ({
-        ...current,
-        recorderState: 'idle',
-        analyserNode: null,
-        recordingError:
-          error instanceof Error ? error.message : 'Failed to start recording',
-      }))
-      await chunkStore.clearRecording(recordingId)
-      useLocalRecordingsStore.getState().removeRecording(recordingId)
-      activeRecordingIdRef.current = null
-      setState((current) => ({
-        ...current,
-        currentRecordingId: null,
-      }))
+    } finally {
+      startingRef.current = false
+      if (isCurrent() && recorder.getState() !== 'recording')
+        setRecorderState('idle')
     }
-  }, [ensureManagers, state.selectedAudioInputId, t])
+  }, [appConfig, selectedAudioInputId, t])
 
-  const autoStartedRef = useRef(false)
+  const active = recorderState === 'recording' || recorderState === 'paused'
   useEffect(() => {
-    if (!autoStart || autoStartedRef.current) {
-      return
-    }
-
-    const timeoutId = window.setTimeout(() => {
-      if (autoStartedRef.current) {
-        return
+    const recorder = recorderRef.current
+    if (!active || !recorder) return
+    let cancelled = false
+    let checking = false
+    const check = async () => {
+      if (checking) return
+      checking = true
+      try {
+        const duration =
+          accumulatedMs.current +
+          (startedAt.current === null
+            ? 0
+            : performance.now() - startedAt.current)
+        const bytesPerSecond =
+          duration >= 5000 ? (recorder.getWrittenBytes() * 1000) / duration : 0
+        const capacity = await estimateRecordingCapacity(bytesPerSecond)
+        if (cancelled || !capacity) return
+        if (capacity.level === 'stop') {
+          setRecordingWarning(t('record:alerts.recordingStorageStopped'))
+          await recorder.stop()
+        } else {
+          setRecordingWarning(
+            capacity.level === 'warn'
+              ? t('record:alerts.recordingStorageWarning', {
+                  count: capacity.minutes,
+                })
+              : null
+          )
+        }
+      } finally {
+        checking = false
       }
-      autoStartedRef.current = true
+    }
+    const timer = window.setInterval(
+      () => void check(),
+      STORAGE_CHECK_INTERVAL_MS
+    )
+    // Background tabs can throttle timers. Get a fresh estimate on return.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void check()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    void check()
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [active, recorderState, t])
+
+  const autoStarted = useRef(false)
+  useEffect(() => {
+    if (!autoStart || autoStarted.current) return
+    const timer = window.setTimeout(() => {
+      autoStarted.current = true
       void startRecording()
     }, 0)
-
-    return () => {
-      window.clearTimeout(timeoutId)
-    }
+    return () => window.clearTimeout(timer)
   }, [autoStart, startRecording])
 
-  const pauseRecording = useCallback(async () => {
+  const maxDuration = appConfig?.audio_recording?.max_duration_seconds ?? 0
+  useEffect(() => {
     const recorder = recorderRef.current
-    const recordingId = activeRecordingIdRef.current
-    if (!recorder || !recordingId) {
+    if (
+      !recorder ||
+      recorderState !== 'recording' ||
+      !(maxDuration > 0) ||
+      recordingDurationMs < maxDuration * 1000 ||
+      splitInFlight.current
+    )
       return
-    }
-    await recorder.pause()
-    useLocalRecordingsStore.getState().updateRecording(recordingId, {
-      status: 'paused',
-      durationMs: accumulatedDurationMsRef.current,
+    splitInFlight.current = true
+    void (async () => {
+      if ((await recorder.stop()) && recorderRef.current === recorder)
+        await startRecording()
+    })().finally(() => {
+      splitInFlight.current = false
     })
-  }, [])
+  }, [maxDuration, recordingDurationMs, recorderState, startRecording])
 
-  const resumeRecording = useCallback(async () => {
-    const recorder = recorderRef.current
-    const recordingId = activeRecordingIdRef.current
-    if (!recorder || !recordingId) {
-      return
-    }
-    await recorder.resume()
-    useLocalRecordingsStore.getState().updateRecording(recordingId, {
-      status: 'recording',
-    })
-  }, [])
-
-  const switchAudioInput = useCallback(
-    async (deviceId: string) => {
-      ensureManagers()
-      setState((current) => ({
-        ...current,
-        selectedAudioInputId: deviceId,
-      }))
-
-      const audioInputManager = audioInputManagerRef.current!
-      const recorder = recorderRef.current!
-      await audioInputManager.selectDevice(deviceId)
-
-      if (
-        recorder.getState() === 'recording' ||
-        recorder.getState() === 'paused'
-      ) {
-        await recorder.switchInput(deviceId)
+  return {
+    recorderState,
+    selectedAudioInputId,
+    audioInputs,
+    recordingDurationMs,
+    analyserNode,
+    recordingError,
+    recordingWarning,
+    canPauseOrStop: active,
+    isPaused: recorderState === 'paused',
+    startRecording,
+    pauseRecording: async () => {
+      await recorderRef.current?.pause()
+    },
+    resumeRecording: async () => {
+      await recorderRef.current?.resume()
+    },
+    stopRecording: async () => {
+      return (await recorderRef.current?.stop()) ?? false
+    },
+    switchAudioInput: async (id: string) => {
+      try {
+        await inputsRef.current?.selectDevice(id)
+        await recorderRef.current?.switchInput(id)
+        setSelectedAudioInputId(id)
+      } catch {
+        setRecordingError(t('record:errors.microphoneSwitchFailed'))
       }
     },
-    [ensureManagers]
-  )
-
-  const maxDurationMs = useMemo(() => {
-    const maxDurationSeconds =
-      appConfig?.audio_recording?.max_duration_seconds ??
-      Number.POSITIVE_INFINITY
-    return maxDurationSeconds > 0
-      ? maxDurationSeconds * 1000
-      : Number.POSITIVE_INFINITY
-  }, [appConfig?.audio_recording?.max_duration_seconds])
-
-  useEffect(() => {
-    if (
-      state.recorderState !== 'recording' ||
-      !Number.isFinite(maxDurationMs) ||
-      state.recordingDurationMs < maxDurationMs ||
-      autoSplitInFlightRef.current
-    ) {
-      return
-    }
-
-    const recordingIdToClose = activeRecordingIdRef.current
-    if (!recordingIdToClose) {
-      return
-    }
-
-    autoSplitInFlightRef.current = true
-    void (async () => {
-      await stopRecording()
-      await startRecording()
-    })().finally(() => {
-      autoSplitInFlightRef.current = false
-    })
-  }, [
-    maxDurationMs,
-    startRecording,
-    state.recordingDurationMs,
-    state.recorderState,
-    stopRecording,
-  ])
-
-  const stopAndDispose = useCallback(async () => {
-    const recorder = recorderRef.current
-    const audioInputManager = audioInputManagerRef.current
-    if (!recorder) {
-      audioInputManager?.dispose()
-      audioInputManagerRef.current = null
-      return
-    }
-
-    let stopError: unknown = null
-    try {
-      await stopRecording()
-    } catch (error) {
-      stopError = error
-      console.error('Failed to stop recorder cleanly, forcing dispose', error)
-    } finally {
-      await recorder.dispose()
-      recorderRef.current = null
-      audioInputManager?.dispose()
-      audioInputManagerRef.current = null
-    }
-
-    if (stopError) {
-      setState((current) => ({
-        ...current,
-        recorderState: 'idle',
-        analyserNode: null,
-        recordingError:
-          stopError instanceof Error
-            ? stopError.message
-            : t('record:errors.stopRecordingFailed'),
-      }))
-    }
-  }, [stopRecording, t])
-
-  return useMemo(() => {
-    const canPauseOrStop =
-      state.recorderState === 'recording' || state.recorderState === 'paused'
-
-    return {
-      ...state,
-      canPauseOrStop,
-      isPaused: state.recorderState === 'paused',
-      startRecording,
-      pauseRecording,
-      resumeRecording,
-      stopAndDispose,
-      switchAudioInput,
-    }
-  }, [
-    pauseRecording,
-    resumeRecording,
-    startRecording,
-    state,
-    stopAndDispose,
-    switchAudioInput,
-  ])
+  }
 }

@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => {
     storage,
     upload: vi.fn().mockResolvedValue(undefined),
     clear: vi.fn().mockResolvedValue(undefined),
+    list: vi.fn().mockResolvedValue([]),
   }
 })
 vi.mock('zustand/middleware', async (importOriginal) => {
@@ -43,6 +44,7 @@ vi.mock('@/features/recordings/recorder', () => ({
   IndexedDbChunkStore: class {
     openDatabase = () => Promise.resolve({})
     clearRecording = mocks.clear
+    listRecordings = mocks.list
   },
   UploadStreamManager: class {
     uploadRecording = mocks.upload
@@ -57,7 +59,7 @@ vi.mock('@/api/queryClient', () => ({
   queryClient: { invalidateQueries: vi.fn() },
 }))
 
-const { resumeLocalUploads, useLocalRecordingsStore } =
+const { discoverLocalRecordings, resumeLocalUploads, useLocalRecordingsStore } =
   await import('./useLocalRecordingsStore')
 
 const recording: StoredRecording = {
@@ -96,6 +98,36 @@ const throttle = async () => {
 }
 
 describe('local recording recovery', () => {
+  it('discovers IndexedDB audio with missing or stale queue metadata', async () => {
+    useLocalRecordingsStore.getState().upsertRecording({
+      ...recording,
+      id: 'stale',
+      chunkCount: 0,
+      createdAt: 123,
+      filename: '',
+    })
+    mocks.list.mockResolvedValueOnce([
+      { recordingId: 'stale', timestamp: 456, mimeType: 'audio/ogg' },
+      { recordingId: 'orphan', timestamp: 789, mimeType: 'audio/webm' },
+    ])
+    discoverLocalRecordings()
+    await vi.waitFor(() => {
+      const store = useLocalRecordingsStore.getState()
+      expect(store.getRecordingById('stale')).toMatchObject({
+        createdAt: 123,
+        filename: 'Recording-stale.ogg',
+        status: 'exited',
+        chunkCount: 1,
+      })
+      expect(store.getRecordingById('orphan')).toMatchObject({
+        createdAt: 789,
+        filename: 'Recording-orphan.webm',
+        status: 'exited',
+        chunkCount: 1,
+      })
+    })
+  })
+
   it('pauses the remaining local queue on file creation throttling and resumes it manually', async () => {
     vi.mocked(createPendingAudioFile).mockImplementationOnce(throttle)
     vi.mocked(markUploadEnded).mockResolvedValue(

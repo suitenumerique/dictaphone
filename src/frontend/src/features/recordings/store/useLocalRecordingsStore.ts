@@ -5,6 +5,7 @@ import { queryClient } from '@/api/queryClient.ts'
 import {
   createPendingAudioFile,
   markUploadEnded,
+  uploadFile,
 } from '@/features/files/api/createFile.ts'
 import {
   IndexedDbChunkStore,
@@ -12,103 +13,178 @@ import {
 } from '@/features/recordings/recorder'
 import { StoredRecording } from '@/features/recordings/recorder/types.ts'
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
-import { IDBPDatabase } from 'idb'
-import { RecorderDatabaseSchema } from '@/features/recordings/recorder/IndexedDbChunkStore'
+import { createJSONStorage, persist } from 'zustand/middleware'
+import {
+  deleteRecordingFile,
+  isMissingRecording,
+  listRecordingIds,
+  OGG_MIME_TYPE,
+  openRecording,
+  withRecordingLock,
+} from '../recorder/opfs'
+import {
+  clearOpfsFinalizationCheckpoints,
+  deleteRecordingMetadata,
+  readRecordingMetadata,
+  saveRecordingMetadata,
+} from '../recorder/opfsMetadata'
+import {
+  forgetInspectedRecording,
+  inspectRecording,
+} from '../recorder/recoverOgg'
 
 const chunkStore = new IndexedDbChunkStore()
 const uploadManager = new UploadStreamManager(chunkStore)
 
-let storageReadyPromise: Promise<IDBPDatabase<RecorderDatabaseSchema>> | null =
-  null
-
-const ensureStorageReady = () => {
-  if (!storageReadyPromise) {
-    storageReadyPromise = chunkStore.openDatabase().catch((error) => {
-      storageReadyPromise = null
-      throw error
-    })
-  }
-  return storageReadyPromise
-}
+export const hasLocalAudio = (recording: StoredRecording) =>
+  (recording.storage === 'opfs'
+    ? recording.totalBytes > 0
+    : recording.chunkCount > 0) || Boolean(recording.finalizationFileId)
 
 const uploadsInProgress = new Set<string>()
+
+// Only legacy metadata goes through Zustand persistence. Updating an OPFS row
+// must not overwrite legacy metadata that another tab may have changed.
+const legacyMetadataStorage = createJSONStorage(() => {
+  let lastValue: string | null = null
+  return {
+    getItem: (key) => {
+      lastValue = localStorage.getItem(key)
+      return lastValue
+    },
+    setItem: (key, value) => {
+      if (value === lastValue) return
+      try {
+        localStorage.setItem(key, value)
+        lastValue = value
+      } catch {
+        console.warn('Legacy recording metadata could not be saved')
+      }
+    },
+    removeItem: (key) => {
+      localStorage.removeItem(key)
+      lastValue = null
+    },
+  }
+})
 
 const uploadRecording = async (recordingId: string) => {
   const storeState = useLocalRecordingsStore.getState()
   const recording = storeState.getRecordingById(recordingId)
   if (!recording) return
-  if (recording.chunkCount <= 0) {
-    storeState.removeRecording(recordingId)
-    return
-  }
-  if (uploadsInProgress.has(recordingId)) {
-    return
-  }
+  if (!hasLocalAudio(recording) || uploadsInProgress.has(recordingId)) return
+  const isOpfs = recording.storage === 'opfs'
 
-  try {
-    uploadsInProgress.add(recordingId)
+  const upload = async () => {
+    let fileId = isOpfs
+      ? readRecordingMetadata(recordingId).finalizationFileId
+      : recording.finalizationFileId
+
+    // A previous tab may have already finished and removed this recording.
+    const storedFile = isOpfs ? await openRecording(recordingId) : undefined
+    const recovered =
+      storedFile && !fileId
+        ? await inspectRecording(storedFile, recording.filename)
+        : undefined
+    if (storedFile && !fileId && !recovered)
+      throw new Error('No complete audio was found')
 
     storeState.updateRecording(recordingId, {
       status: 'uploading',
-      uploadProgress: recording.finalizationFileId ? 100 : 0,
+      uploadProgress: fileId ? 100 : 0,
       uploadError: null,
     })
 
-    await ensureStorageReady()
-
-    let fileId = recording.finalizationFileId
     if (!fileId) {
       const pendingFile = await createPendingAudioFile({
         filename: recording.filename,
-        durationSeconds: Math.max(0, recording.durationMs / 1000),
+        durationSeconds: Math.max(
+          0,
+          (recovered?.durationMs ?? recording.durationMs) / 1000
+        ),
         createdAt: new Date(recording.createdAt).toISOString(),
         source: recording.source,
         language: recording.language,
       })
 
-      await uploadManager.uploadRecording({
-        recordingId,
-        url: pendingFile.policy,
-        method: 'PUT',
-        totalBytes: recording.totalBytes,
-        contentType: recording.mimeType || 'audio/webm',
-        headers:
-          pendingFile.acl === null
-            ? {}
-            : {
-                'X-amz-acl': pendingFile.acl ?? 'private',
-              },
-        onProgress: (progress) => {
-          useLocalRecordingsStore.getState().updateRecording(recordingId, {
-            status: 'uploading',
-            uploadProgress: progress.percent,
-            uploadError: null,
-          })
-        },
-      })
+      const onProgress = (percent: number) =>
+        storeState.updateRecording(recordingId, {
+          uploadProgress: percent,
+        })
+      if (recovered) {
+        await uploadFile(
+          pendingFile.policy,
+          pendingFile.acl ?? 'private',
+          recovered.file,
+          onProgress
+        )
+      } else {
+        await uploadManager.uploadRecording({
+          recordingId,
+          url: pendingFile.policy,
+          method: 'PUT',
+          totalBytes: recording.totalBytes,
+          contentType: recording.mimeType || 'audio/webm',
+          headers:
+            pendingFile.acl === null
+              ? {}
+              : { 'X-amz-acl': pendingFile.acl ?? 'private' },
+          onProgress: (progress) => onProgress(progress.percent),
+        })
+      }
       fileId = pendingFile.id
-      useLocalRecordingsStore
-        .getState()
-        .updateRecording(recordingId, { finalizationFileId: fileId })
+      // Persist the checkpoint immediately after the PUT so a throttled
+      // finalization can retry without transferring the audio again.
+      if (isOpfs)
+        saveRecordingMetadata(recordingId, {
+          ...recording,
+          finalizationFileId: fileId,
+        })
+      storeState.updateRecording(recordingId, { finalizationFileId: fileId })
     }
+
     try {
       await markUploadEnded(fileId)
     } catch (error) {
       if (error instanceof ApiError && error.statusCode === 404) {
-        useLocalRecordingsStore
-          .getState()
-          .updateRecording(recordingId, { finalizationFileId: undefined })
+        if (isOpfs)
+          saveRecordingMetadata(recordingId, {
+            ...recording,
+            finalizationFileId: undefined,
+          })
+        storeState.updateRecording(recordingId, {
+          finalizationFileId: undefined,
+        })
       }
       throw error
     }
 
-    await chunkStore.clearRecording(recordingId)
-    useLocalRecordingsStore.getState().removeRecording(recordingId)
-    queryClient.invalidateQueries({
-      queryKey: [keys.files],
-    })
+    if (isOpfs) {
+      await deleteRecordingFile(recordingId)
+      deleteRecordingMetadata(recordingId)
+    } else {
+      await chunkStore.clearRecording(recordingId)
+    }
+    storeState.forgetRecording(recordingId)
+    void queryClient.invalidateQueries({ queryKey: [keys.files] })
+    return true
+  }
+
+  try {
+    uploadsInProgress.add(recordingId)
+
+    if (isOpfs) {
+      const uploaded = await withRecordingLock(recordingId, upload)
+      if (!uploaded)
+        storeState.updateRecording(recordingId, { status: 'exited' })
+    } else {
+      await upload()
+    }
   } catch (error) {
+    if (isOpfs && isMissingRecording(error)) {
+      storeState.forgetRecording(recordingId)
+      return
+    }
     // Rate-limited uploads go back to the queue, which is paused until the user resumes.
     const requeue =
       isRateLimitError(error) ||
@@ -123,16 +199,27 @@ const uploadRecording = async (recordingId: string) => {
   }
 }
 
-export const createLocalFileFromChunkStore = async (
+/**
+ * Open a downloadable file from OPFS or assemble a legacy IndexedDB recording.
+ * OPFS recovery reads a closed file while holding the same lock used by capture.
+ */
+export const createLocalRecordingFile = async (
   recordingId: string
 ): Promise<File> => {
-  await ensureStorageReady()
-
   const recording = useLocalRecordingsStore
     .getState()
     .getRecordingById(recordingId)
   if (!recording) {
     throw new Error('Recording not found')
+  }
+
+  if (recording.storage === 'opfs') {
+    const recovered = await withRecordingLock(recordingId, async () =>
+      inspectRecording(await openRecording(recordingId), recording.filename)
+    )
+    if (!recovered)
+      throw new Error('No complete audio was found or the recording is in use')
+    return recovered.file
   }
 
   const chunks: Blob[] = []
@@ -152,7 +239,8 @@ type LocalRecordingsState = {
     recordingId: string,
     patch: Partial<Omit<StoredRecording, 'id' | 'createdAt'>>
   ) => void
-  removeRecording: (recordingId: string) => void
+  removeRecording: (recordingId: string) => Promise<void>
+  forgetRecording: (recordingId: string) => void
   getRecordingById: (recordingId: string) => StoredRecording | null
   getAllRecordings: () => StoredRecording[]
   requestUpload: (recordingId: string) => Promise<void>
@@ -163,13 +251,17 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
   persist(
     (set, get) => ({
       recordingsById: {},
-      upsertRecording: (recording) =>
+      upsertRecording: (recording) => {
+        if (recording.storage === 'opfs' && recording.status === 'recording') {
+          saveRecordingMetadata(recording.id, recording)
+        }
         set((state) => ({
           recordingsById: {
             ...state.recordingsById,
             [recording.id]: recording,
           },
-        })),
+        }))
+      },
       updateRecording: (recordingId, patch) =>
         set((state) => {
           const current = state.recordingsById[recordingId]
@@ -187,20 +279,37 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
             },
           }
         }),
-      removeRecording: (recordingId) =>
+      removeRecording: async (recordingId) => {
+        const recording = get().recordingsById[recordingId]
+        if (!recording || uploadsInProgress.has(recordingId)) return
+        if (recording.storage === 'opfs') {
+          const removed = await withRecordingLock(recordingId, async () => {
+            await deleteRecordingFile(recordingId)
+            deleteRecordingMetadata(recordingId)
+            return true
+          })
+          if (!removed) throw new Error('Recording is in use')
+        } else {
+          await chunkStore.clearRecording(recordingId)
+        }
+        get().forgetRecording(recordingId)
+      },
+      forgetRecording: (recordingId) =>
         set((state) => {
-          if (!state.recordingsById[recordingId]) {
-            return state
-          }
+          const recording = state.recordingsById[recordingId]
+          if (!recording) return state
+          if (recording.storage === 'opfs')
+            forgetInspectedRecording(recordingId)
           const next = { ...state.recordingsById }
           delete next[recordingId]
-          void chunkStore.clearRecording(recordingId)
           return { recordingsById: next }
         }),
       getRecordingById: (recordingId) =>
         get().recordingsById[recordingId] ?? null,
-      getAllRecordings: () => Object.values(get().recordingsById),
-      clearFinalizationCheckpoints: () =>
+      getAllRecordings: () =>
+        Object.values(get().recordingsById).filter(hasLocalAudio),
+      clearFinalizationCheckpoints: () => {
+        clearOpfsFinalizationCheckpoints()
         set((state) => ({
           recordingsById: Object.fromEntries(
             Object.entries(state.recordingsById).map(([id, recording]) => [
@@ -208,12 +317,13 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
               { ...recording, finalizationFileId: undefined },
             ])
           ),
-        })),
+        }))
+      },
       requestUpload: async (recordingId) => {
         const recording = get().recordingsById[recordingId]
         if (
           !recording ||
-          recording.chunkCount <= 0 ||
+          !hasLocalAudio(recording) ||
           recording.status === 'uploading' ||
           recording.status === 'recording' ||
           recording.status === 'paused' ||
@@ -230,8 +340,13 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
     }),
     {
       name: 'local-recordings-metadata-v1',
+      storage: legacyMetadataStorage,
       partialize: (state) => ({
-        recordingsById: state.recordingsById,
+        recordingsById: Object.fromEntries(
+          Object.entries(state.recordingsById).filter(
+            ([, recording]) => recording.storage !== 'opfs'
+          )
+        ),
       }),
       // localStorage hydrates synchronously, before the store variable and upload
       // subscription exist. Recover during the merge without referencing either.
@@ -240,27 +355,25 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
           | Partial<LocalRecordingsState>
           | undefined
         const recordingsById = Object.fromEntries(
-          Object.entries(saved?.recordingsById ?? {})
-            .filter(([, recording]) => recording.chunkCount > 0)
-            .map(([id, recording]) => {
-              const interrupted =
-                recording.status === 'recording' ||
-                recording.status === 'uploading' ||
-                recording.status === 'paused' ||
-                recording.status === 'stopped'
-              return [
-                id,
-                {
-                  ...recording,
-                  ...(interrupted && {
-                    status: 'exited' as const,
-                    uploadProgress: recording.finalizationFileId ? 100 : 0,
-                    uploadError: null,
-                  }),
-                  language: recording.language ?? 'fr',
-                },
-              ]
-            })
+          Object.entries(saved?.recordingsById ?? {}).map(([id, recording]) => {
+            const interrupted =
+              recording.status === 'recording' ||
+              recording.status === 'uploading' ||
+              recording.status === 'paused' ||
+              recording.status === 'stopped'
+            return [
+              id,
+              {
+                ...recording,
+                ...(interrupted && {
+                  status: 'exited' as const,
+                  uploadProgress: recording.finalizationFileId ? 100 : 0,
+                  uploadError: null,
+                }),
+                language: recording.language ?? 'fr',
+              },
+            ]
+          })
         )
         return { ...currentState, recordingsById }
       },
@@ -269,7 +382,7 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
 )
 
 function checkUploads() {
-  if (areUploadsPaused()) return
+  if (areUploadsPaused() || uploadsInProgress.size > 0) return
   const recordings = Object.values(
     useLocalRecordingsStore.getState().recordingsById
   )
@@ -281,7 +394,9 @@ function checkUploads() {
   if (!isUploading) {
     const nextUpload = recordings.find(
       (recording) =>
-        recording.status === 'stopped' && !uploadsInProgress.has(recording.id)
+        recording.status === 'stopped' &&
+        hasLocalAudio(recording) &&
+        !uploadsInProgress.has(recording.id)
     )
     if (nextUpload) {
       void uploadRecording(nextUpload.id)
@@ -297,3 +412,125 @@ useLocalRecordingsStore.subscribe((newState, prevState) => {
 
 /** Called only by an explicit user action after the upload cooldown. */
 export const resumeLocalUploads = checkUploads
+
+let legacyDiscovery: Promise<void> | undefined
+
+/** Recover legacy chunks that survived a missing or stale localStorage update. */
+function discoverLegacyRecordings() {
+  legacyDiscovery ??= (async () => {
+    const store = useLocalRecordingsStore.getState()
+    for (const {
+      recordingId,
+      timestamp,
+      mimeType,
+    } of await chunkStore.listRecordings()) {
+      const current = store.getRecordingById(recordingId)
+      if (current && hasLocalAudio(current)) continue
+      const type = mimeType || current?.mimeType || 'audio/webm'
+      const extension = type.includes('ogg')
+        ? 'ogg'
+        : type.includes('mp4')
+          ? 'mp4'
+          : 'webm'
+      store.upsertRecording({
+        id: recordingId,
+        createdAt: current?.createdAt ?? timestamp,
+        updatedAt: current?.updatedAt ?? timestamp,
+        filename: current?.filename || `Recording-${recordingId}.${extension}`,
+        mimeType: type,
+        status: 'exited',
+        chunkCount: 1,
+        totalBytes: current?.totalBytes ?? 0,
+        durationMs: current?.durationMs ?? 0,
+        uploadProgress: 0,
+        uploadError: null,
+        source: 'web_recording',
+        language: current?.language ?? 'fr',
+      })
+    }
+  })().catch(() => {
+    console.warn('Legacy recording discovery failed')
+    legacyDiscovery = undefined
+  })
+  return legacyDiscovery
+}
+
+let opfsDiscovery: Promise<void> | undefined
+
+/**
+ * Refresh the recovery queue from both stores. Calls share any in-progress
+ * scan so polling and visibility changes cannot start overlapping discovery.
+ */
+export function discoverLocalRecordings() {
+  void discoverLegacyRecordings()
+  if (!navigator.storage?.getDirectory || !navigator.locks?.request) return
+  opfsDiscovery ??= discoverOpfsRecordings().finally(() => {
+    opfsDiscovery = undefined
+  })
+}
+
+async function discoverOpfsRecordings() {
+  const store = useLocalRecordingsStore.getState()
+  const known = store
+    .getAllRecordings()
+    .filter(
+      (recording) =>
+        recording.storage === 'opfs' &&
+        (recording.status === 'exited' || recording.status === 'upload_failed')
+    )
+  const ids = new Set<string>()
+  try {
+    for await (const id of listRecordingIds()) {
+      ids.add(id)
+      if (store.getRecordingById(id)) continue
+      try {
+        // Files are visible while being written. Only inspect a file after
+        // claiming its recording lock, which also prevents upload or discard.
+        await withRecordingLock(id, async () => {
+          if (store.getRecordingById(id)) return
+          const saved = readRecordingMetadata(id)
+          const file = await openRecording(id)
+          const filename = saved.filename ?? `Recording-${id}.ogg`
+          const recovered = await inspectRecording(file, filename)
+          if (!recovered) return
+          store.upsertRecording({
+            id,
+            storage: 'opfs',
+            createdAt: saved.createdAt ?? file.lastModified,
+            updatedAt: file.lastModified,
+            filename,
+            mimeType: OGG_MIME_TYPE,
+            status: 'exited',
+            chunkCount: 0,
+            totalBytes: recovered.file.size,
+            durationMs: recovered.durationMs,
+            uploadProgress: saved.finalizationFileId ? 100 : 0,
+            uploadError: null,
+            finalizationFileId: saved.finalizationFileId,
+            source: 'web_recording',
+            language: saved.language ?? 'fr',
+          })
+          console.info('Interrupted Ogg recording recovered')
+        })
+      } catch (error) {
+        if (!isMissingRecording(error))
+          console.warn('Local Ogg recording recovery failed')
+      }
+    }
+  } catch (error) {
+    if (!isMissingRecording(error)) {
+      console.warn('OPFS recording discovery failed')
+      return
+    }
+  }
+  // Another tab may have uploaded or discarded these rows. Only forget a row
+  // if it still matches the snapshot taken before the scan.
+  for (const recording of known) {
+    if (
+      !ids.has(recording.id) &&
+      store.getRecordingById(recording.id) === recording
+    ) {
+      store.forgetRecording(recording.id)
+    }
+  }
+}
