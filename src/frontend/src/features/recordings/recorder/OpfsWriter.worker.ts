@@ -13,8 +13,15 @@ let timer: ReturnType<typeof setInterval> | undefined
 
 const send = (response: WriterResponse) => self.postMessage(response)
 
-function fail(error: unknown) {
+function fail(error: unknown, flushBeforeClose = false) {
   clearInterval(timer)
+  if (flushBeforeClose) {
+    try {
+      writer?.flush()
+    } catch {
+      // Report the append error even if the remaining bytes cannot be flushed.
+    }
+  }
   try {
     writer?.close()
   } finally {
@@ -71,6 +78,6 @@ self.onmessage = async ({ data }: MessageEvent<WriterRequest>) => {
     }
     send({ type: 'ack' })
   } catch (error) {
-    fail(error)
+    fail(error, data.type === 'write')
   }
 }

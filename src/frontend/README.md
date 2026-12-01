@@ -47,9 +47,11 @@ Use a disposable browser profile against a test deployment over HTTPS or localho
 
 Any signed-in account using the same browser profile can manually upload ownerless IndexedDB drafts. The upload goes to the account that starts it, and only that account can resume its upload checkpoint. OPFS drafts are available only to the account that recorded them.
 
-For each downloaded test file, verify the duration and mono Opus stream and run a full decode. Compare the decoded markers with the input signal to distinguish gaps from tail loss.
+For each playable Ogg download from the OPFS recorder, verify the duration and mono Opus stream and run a full decode. Compare the decoded markers with the input signal to distinguish gaps from tail loss.
 
 ```sh
 ffprobe -v error -show_entries stream=codec_name,channels,sample_rate:format=duration -of json recording.ogg
 ffmpeg -v error -xerror -i recording.ogg -f null -
 ```
+
+For **Download original file**, compare the exported bytes with the original stored file. For ownerless IndexedDB drafts, verify that the download preserves the format of the original chunks.
