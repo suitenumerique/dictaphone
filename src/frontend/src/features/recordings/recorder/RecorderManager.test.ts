@@ -62,7 +62,10 @@ vi.mock('./opfs', () => ({
   openRecording: async () => file,
 }))
 vi.mock('./recoverOgg', () => ({
-  inspectRecording: async () => ({ file, durationMs: 1000 }),
+  inspectRecording: async () => ({
+    audio: { file, durationMs: 1000 },
+    empty: false,
+  }),
 }))
 
 beforeEach(() => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { recoverOgg } from './recoverOgg'
+import { inspectRecording, recoverOgg } from './recoverOgg'
 
 function page(
   sequence: number,
@@ -79,4 +79,23 @@ describe('Ogg recovery', () => {
     expect(await recoverOgg(new Blob(headers), 'meeting.ogg')).toBeNull()
     expect(await recoverOgg(new Blob([audio]), 'meeting.ogg')).toBeNull()
   })
+})
+
+it('distinguishes confirmed empty files from unrecognized or truncated audio', async () => {
+  for (const parts of [[], [headers[0]], headers]) {
+    expect(
+      await inspectRecording(new File(parts, 'empty.ogg'), 'empty.ogg')
+    ).toEqual({
+      audio: null,
+      empty: true,
+    })
+  }
+  for (const parts of [[audio], [...headers, audio.subarray(0, -1)]]) {
+    expect(
+      await inspectRecording(new File(parts, 'invalid.ogg'), 'invalid.ogg')
+    ).toEqual({
+      audio: null,
+      empty: false,
+    })
+  }
 })

@@ -30,12 +30,15 @@ const matches = (bytes: Uint8Array, offset: number, tag: string) =>
     (character, index) => bytes[offset + index] === character.charCodeAt(0)
   )
 
-/**
- * Find the complete, checksummed prefix of a single-track Ogg Opus recording.
- * Read bounded windows and return a file view so even a long recording stays on
- * disk. Return null if the headers or a complete audio packet cannot be recovered.
- */
-export async function recoverOgg(file: Blob, filename: string) {
+type RecoveredAudio = { file: File; durationMs: number }
+
+async function scanOgg(
+  file: Blob,
+  filename: string
+): Promise<{
+  audio: RecoveredAudio | null
+  empty: boolean
+}> {
   let offset = 0
   let windowStart = 0
   let bytes = new Uint8Array(new ArrayBuffer(0))
@@ -43,6 +46,7 @@ export async function recoverOgg(file: Blob, filename: string) {
   let sequence = 0
   let preSkip = 0
   let continued = false
+  let onlyHeaderPackets = true
   let lastGranule = 0n
   let lastPage:
     | { start: number; bytes: Uint8Array<ArrayBuffer>; durationMs: number }
@@ -92,6 +96,13 @@ export async function recoverOgg(file: Blob, filename: string) {
     // A final lacing value of 255 means the packet continues onto the next
     // page. Such a page cannot be used as the end of the recovered file.
     continued = bytes[payloadStart - 1] === 255
+    if (sequence < 2) {
+      // A header page can prove the file empty only if it holds a single
+      // packet. Earlier terminating laces could mark additional audio packets.
+      onlyHeaderPackets &&= bytes
+        .subarray(start + 27, payloadStart - 1)
+        .every((size) => size === 255)
+    }
     if (sequence === 0) {
       if (
         continued ||
@@ -124,32 +135,49 @@ export async function recoverOgg(file: Blob, filename: string) {
     if (flags & 4) break
   }
 
-  if (!lastPage) return null
-  const { start, bytes: tail, durationMs } = lastPage
-  const end = start + tail.length
-  if (tail[5] & 4) {
+  if (!lastPage) {
+    // Only fully checked header pages prove there is no audio. An invalid
+    // or partial file may contain audio we could not inspect.
     return {
-      file: new File([file.slice(0, end)], filename, { type: OGG_MIME_TYPE }),
-      durationMs,
+      audio: null,
+      empty:
+        file.size === 0 ||
+        (onlyHeaderPackets &&
+          sequence > 0 &&
+          sequence <= 2 &&
+          offset === file.size),
     }
   }
-  // Patch only the last complete page of the returned view. Leave OPFS untouched.
-  const finalPage = tail.slice()
-  finalPage[5] |= 4
-  new DataView(finalPage.buffer).setUint32(
-    CHECKSUM_OFFSET,
-    pageChecksum(finalPage),
-    true
-  )
-  return {
-    file: new File([file.slice(0, start), finalPage], filename, {
+  const { start, bytes: tail, durationMs } = lastPage
+  let recoveredFile: File
+  if (tail[5] & 4) {
+    recoveredFile = new File([file.slice(0, start + tail.length)], filename, {
       type: OGG_MIME_TYPE,
-    }),
-    durationMs,
+    })
+  } else {
+    // Patch only the last complete page of the returned view. Leave OPFS untouched.
+    const finalPage = tail.slice()
+    finalPage[5] |= 4
+    new DataView(finalPage.buffer).setUint32(
+      CHECKSUM_OFFSET,
+      pageChecksum(finalPage),
+      true
+    )
+    recoveredFile = new File([file.slice(0, start), finalPage], filename, {
+      type: OGG_MIME_TYPE,
+    })
   }
+  return { audio: { file: recoveredFile, durationMs }, empty: false }
 }
 
-type RecoveredAudio = NonNullable<Awaited<ReturnType<typeof recoverOgg>>>
+/**
+ * Find the complete, checksummed prefix of a single-track Ogg Opus recording
+ * using bounded reads. Return null if no complete audio can be recovered.
+ */
+export async function recoverOgg(file: Blob, filename: string) {
+  return (await scanOgg(file, filename)).audio
+}
+
 const recentFiles = new Map<
   string,
   {
@@ -170,22 +198,22 @@ export async function inspectRecording(file: File, filename: string) {
     cached.lastModified === file.lastModified &&
     cached.audio.file.name === filename
   ) {
-    return cached.audio
+    return { audio: cached.audio, empty: false }
   }
 
-  const audio = await recoverOgg(file, filename)
-  if (audio) {
+  const result = await scanOgg(file, filename)
+  if (result.audio) {
     // The snapshots reference OPFS data and retain at most one copied page each.
     recentFiles.delete(file.name)
     recentFiles.set(file.name, {
       size: file.size,
       lastModified: file.lastModified,
-      audio,
+      audio: result.audio,
     })
     if (recentFiles.size > 4)
       recentFiles.delete(recentFiles.keys().next().value!)
   }
-  return audio
+  return result
 }
 
 export function forgetInspectedRecording(id: string) {

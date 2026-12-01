@@ -86,7 +86,7 @@ const uploadRecording = async (recordingId: string) => {
     const storedFile = isOpfs ? await openRecording(recordingId) : undefined
     const recovered =
       storedFile && !fileId
-        ? await inspectRecording(storedFile, recording.filename)
+        ? (await inspectRecording(storedFile, recording.filename)).audio
         : undefined
     if (storedFile && !fileId && !recovered)
       throw new Error('No complete audio was found')
@@ -213,8 +213,15 @@ export const createLocalRecordingFile = async (
   }
 
   if (recording.storage === 'opfs') {
-    const recovered = await withRecordingLock(recordingId, async () =>
-      inspectRecording(await openRecording(recordingId), recording.filename)
+    const recovered = await withRecordingLock(
+      recordingId,
+      async () =>
+        (
+          await inspectRecording(
+            await openRecording(recordingId),
+            recording.filename
+          )
+        ).audio
     )
     if (!recovered)
       throw new Error('No complete audio was found or the recording is in use')
@@ -468,18 +475,89 @@ function discoverLegacyRecordings() {
   return legacyDiscovery
 }
 
+// Once closed, a recording ID is never written again. Skip files that were
+// inspected successfully but could not be decoded. Read errors still retry.
+const unrecoverableOpfsFiles = new Set<string>()
+
+/** Inspect and clean up a closed OPFS recording while holding its lock. */
+async function recoverOpfsRecording(id: string) {
+  const store = useLocalRecordingsStore.getState()
+  const current = store.getRecordingById(id)
+  const saved = readRecordingMetadata(id)
+  let file: File
+  try {
+    file = await openRecording(id)
+  } catch (error) {
+    if (!isMissingRecording(error)) throw error
+    deleteRecordingMetadata(id)
+    return false
+  }
+
+  const filename = saved.filename ?? current?.filename ?? `Recording-${id}.ogg`
+  const { audio, empty } = await inspectRecording(file, filename)
+  if (empty) {
+    await deleteRecordingFile(id)
+    deleteRecordingMetadata(id)
+    return false
+  }
+  if (!audio) {
+    unrecoverableOpfsFiles.add(id)
+    return false
+  }
+
+  store.upsertRecording({
+    id,
+    storage: 'opfs',
+    createdAt: saved.createdAt ?? current?.createdAt ?? file.lastModified,
+    updatedAt: file.lastModified,
+    filename,
+    mimeType: OGG_MIME_TYPE,
+    status: 'exited',
+    chunkCount: 0,
+    totalBytes: audio.file.size,
+    durationMs: audio.durationMs,
+    uploadProgress: saved.finalizationFileId ? 100 : 0,
+    uploadError: null,
+    finalizationFileId: saved.finalizationFileId,
+    source: 'web_recording',
+    language: saved.language ?? current?.language ?? 'fr',
+  })
+  console.info('Interrupted Ogg recording recovered')
+  return true
+}
+
+/** Preserve any audio from a failed session and remove only confirmed empty artifacts. */
+export async function recoverFailedRecording(id: string) {
+  const store = useLocalRecordingsStore.getState()
+  const failed = store.getRecordingById(id)
+  try {
+    const recovered = await withRecordingLock(
+      id,
+      () => recoverOpfsRecording(id),
+      { wait: true }
+    )
+    if (recovered) return
+  } catch {
+    // Leave the file and its metadata for discovery to retry after a read error.
+    console.warn('Failed recording could not be inspected')
+  }
+  if (store.getRecordingById(id) === failed) store.forgetRecording(id)
+}
+
 let opfsDiscovery: Promise<void> | undefined
 
 /**
  * Refresh the recovery queue from both stores. Calls share any in-progress
  * scan so polling and visibility changes cannot start overlapping discovery.
  */
-export function discoverLocalRecordings() {
-  void discoverLegacyRecordings()
-  if (!navigator.storage?.getDirectory || !navigator.locks?.request) return
+export async function discoverLocalRecordings() {
+  const legacyScan = discoverLegacyRecordings()
+  if (!navigator.storage?.getDirectory || !navigator.locks?.request)
+    return legacyScan
   opfsDiscovery ??= discoverOpfsRecordings().finally(() => {
     opfsDiscovery = undefined
   })
+  await Promise.all([legacyScan, opfsDiscovery])
 }
 
 async function discoverOpfsRecordings() {
@@ -495,35 +573,12 @@ async function discoverOpfsRecordings() {
   try {
     for await (const id of listRecordingIds()) {
       ids.add(id)
-      if (store.getRecordingById(id)) continue
+      if (store.getRecordingById(id) || unrecoverableOpfsFiles.has(id)) continue
       try {
         // Files are visible while being written. Only inspect a file after
         // claiming its recording lock, which also prevents upload or discard.
         await withRecordingLock(id, async () => {
-          if (store.getRecordingById(id)) return
-          const saved = readRecordingMetadata(id)
-          const file = await openRecording(id)
-          const filename = saved.filename ?? `Recording-${id}.ogg`
-          const recovered = await inspectRecording(file, filename)
-          if (!recovered) return
-          store.upsertRecording({
-            id,
-            storage: 'opfs',
-            createdAt: saved.createdAt ?? file.lastModified,
-            updatedAt: file.lastModified,
-            filename,
-            mimeType: OGG_MIME_TYPE,
-            status: 'exited',
-            chunkCount: 0,
-            totalBytes: recovered.file.size,
-            durationMs: recovered.durationMs,
-            uploadProgress: saved.finalizationFileId ? 100 : 0,
-            uploadError: null,
-            finalizationFileId: saved.finalizationFileId,
-            source: 'web_recording',
-            language: saved.language ?? 'fr',
-          })
-          console.info('Interrupted Ogg recording recovered')
+          if (!store.getRecordingById(id)) await recoverOpfsRecording(id)
         })
       } catch (error) {
         if (!isMissingRecording(error))
@@ -535,6 +590,9 @@ async function discoverOpfsRecordings() {
       console.warn('OPFS recording discovery failed')
       return
     }
+  }
+  for (const id of unrecoverableOpfsFiles) {
+    if (!ids.has(id)) unrecoverableOpfsFiles.delete(id)
   }
   // Another tab may have uploaded or discarded these rows. Only forget a row
   // if it still matches the snapshot taken before the scan.

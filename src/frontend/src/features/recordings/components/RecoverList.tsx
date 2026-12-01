@@ -46,7 +46,7 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
   const [actionError, setActionError] = useState(false)
   useEffect(() => {
     const refresh = () => {
-      if (document.visibilityState === 'visible') discoverLocalRecordings()
+      if (document.visibilityState === 'visible') void discoverLocalRecordings()
     }
     refresh()
     // A crashed tab cannot notify this tab that its recording lock was released.

@@ -14,7 +14,10 @@ import {
   STORAGE_CHECK_INTERVAL_MS,
 } from '@/features/recordings/recorder/RecordingStorageMonitor'
 import type { RecorderLifecycleState } from '@/features/recordings/recorder/types'
-import { useLocalRecordingsStore } from '@/features/recordings/store/useLocalRecordingsStore.ts'
+import {
+  recoverFailedRecording,
+  useLocalRecordingsStore,
+} from '@/features/recordings/store/useLocalRecordingsStore.ts'
 import { useSettingsStore } from '@/features/settings/settingsStore'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -86,8 +89,7 @@ export function useRecordingController(autoStart = false) {
             durationMs: result.durationMs,
           })
         } else {
-          // Forget the in-memory row only. Discovery can retry reading the file.
-          store.forgetRecording(id)
+          void recoverFailedRecording(id)
         }
         if (recorderRef.current === recorder && result)
           setRecordingDurationMs(result.durationMs)
@@ -223,8 +225,7 @@ export function useRecordingController(autoStart = false) {
         selectedAudioInputId || undefined
       )
     } catch (error) {
-      if (recordingId)
-        useLocalRecordingsStore.getState().forgetRecording(recordingId)
+      if (recordingId) void recoverFailedRecording(recordingId)
       if (isCurrent()) {
         setRecordingError(
           error instanceof DOMException && error.name === 'QuotaExceededError'

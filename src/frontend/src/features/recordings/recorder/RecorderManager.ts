@@ -71,7 +71,7 @@ const playSound = (name: 'start' | 'stop') => {
     .catch(() => undefined)
 }
 
-type RecordingResult = Awaited<ReturnType<typeof inspectRecording>>
+type RecordingResult = Awaited<ReturnType<typeof inspectRecording>>['audio']
 type Callbacks = {
   onStateChange: (state: RecorderLifecycleState) => void
   onFinished: (
@@ -526,7 +526,7 @@ export class RecorderManager {
     try {
       try {
         const file = await openRecording(session.id)
-        result = await inspectRecording(file, session.filename)
+        result = (await inspectRecording(file, session.filename)).audio
         if (result && result.file.size !== file.size) {
           error ??= new Error('Recording ended with an incomplete Ogg page')
         }

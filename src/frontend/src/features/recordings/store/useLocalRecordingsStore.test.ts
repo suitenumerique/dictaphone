@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/ApiError'
 import {
   clearRateLimit,
@@ -10,8 +10,16 @@ import {
   markUploadEnded,
   uploadFile,
 } from '@/features/files/api/createFile'
-import { openRecording, withRecordingLock } from '../recorder/opfs'
-import { readRecordingMetadata } from '../recorder/opfsMetadata'
+import {
+  deleteRecordingFile,
+  listRecordingIds,
+  openRecording,
+  withRecordingLock,
+} from '../recorder/opfs'
+import {
+  deleteRecordingMetadata,
+  readRecordingMetadata,
+} from '../recorder/opfsMetadata'
 import { inspectRecording } from '../recorder/recoverOgg'
 import type { StoredRecording } from '../recorder/types'
 
@@ -67,6 +75,7 @@ vi.mock('@/api/queryClient', () => ({
 vi.mock('../recorder/opfs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../recorder/opfs')>()),
   deleteRecordingFile: vi.fn(),
+  listRecordingIds: vi.fn(async function* () {}),
   openRecording: vi.fn(),
   withRecordingLock: vi.fn(async (_id, operation) => operation()),
 }))
@@ -83,6 +92,7 @@ vi.mock('../recorder/recoverOgg', () => ({
 
 const {
   discoverLocalRecordings,
+  recoverFailedRecording,
   resumeLocalUploads,
   useLocalRecordingsStore,
 } = await import('./useLocalRecordingsStore')
@@ -114,6 +124,8 @@ beforeEach(() => {
   } as Awaited<ReturnType<typeof createPendingAudioFile>>)
 })
 
+afterEach(() => vi.unstubAllGlobals())
+
 const getStatus = (id: string) =>
   useLocalRecordingsStore.getState().getRecordingById(id)?.status
 
@@ -144,7 +156,7 @@ describe('local recording recovery', () => {
       { recordingId: 'stale', timestamp: 456, mimeType: 'audio/ogg' },
       { recordingId: 'orphan', timestamp: 789, mimeType: 'audio/webm' },
     ])
-    discoverLocalRecordings()
+    await discoverLocalRecordings()
     await vi.waitFor(() => {
       expect(store.getRecordingById('empty')).toBeNull()
       expect(store.getRecordingById('missing-chunks')).toBeNull()
@@ -359,7 +371,10 @@ describe('OPFS lifecycle and upload handoff', () => {
       }
     )
     vi.mocked(openRecording).mockResolvedValueOnce(recoveredAudio.file)
-    vi.mocked(inspectRecording).mockResolvedValueOnce(recoveredAudio)
+    vi.mocked(inspectRecording).mockResolvedValueOnce({
+      audio: recoveredAudio,
+      empty: false,
+    })
 
     useLocalRecordingsStore
       .getState()
@@ -370,5 +385,92 @@ describe('OPFS lifecycle and upload handoff', () => {
     await vi.waitFor(() => expect(getStatus(opfsRecording.id)).toBeUndefined())
     expect(uploadFile).toHaveBeenCalledOnce()
     expect(markUploadEnded).toHaveBeenCalledWith('server')
+  })
+
+  it('removes metadata for a failed start that never created a file', async () => {
+    vi.mocked(openRecording).mockRejectedValueOnce(
+      new DOMException('Missing', 'NotFoundError')
+    )
+    const store = useLocalRecordingsStore.getState()
+    store.upsertRecording({ ...opfsRecording, status: 'recording' })
+    await recoverFailedRecording(opfsRecording.id)
+    expect(deleteRecordingMetadata).toHaveBeenCalledWith(opfsRecording.id)
+    expect(deleteRecordingFile).not.toHaveBeenCalled()
+    expect(getStatus(opfsRecording.id)).toBeUndefined()
+  })
+
+  it('deletes only an inspected file that contains no audio pages', async () => {
+    vi.mocked(openRecording).mockResolvedValueOnce(new File([], 'empty.ogg'))
+    vi.mocked(inspectRecording).mockResolvedValueOnce({
+      audio: null,
+      empty: true,
+    })
+    await recoverFailedRecording(opfsRecording.id)
+    expect(deleteRecordingFile).toHaveBeenCalledWith(opfsRecording.id)
+    expect(deleteRecordingMetadata).toHaveBeenCalledWith(opfsRecording.id)
+  })
+
+  it('keeps audio written before an initialization error in the recovery list', async () => {
+    vi.mocked(openRecording).mockResolvedValueOnce(recoveredAudio.file)
+    vi.mocked(inspectRecording).mockResolvedValueOnce({
+      audio: recoveredAudio,
+      empty: false,
+    })
+    const store = useLocalRecordingsStore.getState()
+    store.upsertRecording({ ...opfsRecording, status: 'recording' })
+    await recoverFailedRecording(opfsRecording.id)
+    expect(store.getRecordingById(opfsRecording.id)).toMatchObject({
+      status: 'exited',
+      durationMs: recoveredAudio.durationMs,
+    })
+    expect(deleteRecordingFile).not.toHaveBeenCalled()
+  })
+
+  it('keeps damaged audio on disk without rescanning it on the next discovery pass', async () => {
+    vi.stubGlobal('navigator', {
+      storage: { getDirectory: vi.fn() },
+      locks: { request: vi.fn() },
+    })
+    const damagedId = 'damaged-file'
+    vi.mocked(listRecordingIds).mockImplementationOnce(async function* () {
+      yield damagedId
+    })
+    vi.mocked(openRecording).mockResolvedValueOnce(recoveredAudio.file)
+    vi.mocked(inspectRecording).mockResolvedValueOnce({
+      audio: null,
+      empty: false,
+    })
+
+    await recoverFailedRecording(damagedId)
+    await discoverLocalRecordings()
+    expect(listRecordingIds).toHaveBeenCalledOnce()
+    expect(openRecording).toHaveBeenCalledTimes(1)
+    expect(deleteRecordingFile).not.toHaveBeenCalled()
+    expect(deleteRecordingMetadata).not.toHaveBeenCalled()
+  })
+
+  it('preserves a file after a storage read error and lets discovery retry', async () => {
+    vi.stubGlobal('navigator', {
+      storage: { getDirectory: vi.fn() },
+      locks: { request: vi.fn() },
+    })
+    vi.mocked(openRecording)
+      .mockRejectedValueOnce(
+        new DOMException('Unavailable', 'NotReadableError')
+      )
+      .mockResolvedValueOnce(recoveredAudio.file)
+    vi.mocked(inspectRecording).mockResolvedValueOnce({
+      audio: recoveredAudio,
+      empty: false,
+    })
+    vi.mocked(listRecordingIds).mockImplementationOnce(async function* () {
+      yield opfsRecording.id
+    })
+    await recoverFailedRecording(opfsRecording.id)
+    expect(deleteRecordingFile).not.toHaveBeenCalled()
+    expect(deleteRecordingMetadata).not.toHaveBeenCalled()
+    await discoverLocalRecordings()
+    await vi.waitFor(() => expect(getStatus(opfsRecording.id)).toBe('exited'))
+    expect(openRecording).toHaveBeenCalledTimes(2)
   })
 })
