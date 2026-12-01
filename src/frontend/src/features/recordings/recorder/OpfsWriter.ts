@@ -3,7 +3,7 @@ import type { StreamTargetChunk } from 'mediabunny'
 const WORKER_TIMEOUT_MS = 5000
 
 export type WriterRequest =
-  | { type: 'open'; id: string }
+  | { type: 'open'; id: string; ownerId: string }
   | { type: 'write'; position: number; data: Uint8Array<ArrayBuffer> }
   | { type: 'close' }
 
@@ -55,8 +55,8 @@ export class OpfsWriter {
     })
   }
 
-  open(id: string) {
-    return this.send({ type: 'open', id })
+  open(id: string, ownerId: string) {
+    return this.send({ type: 'open', id, ownerId })
   }
 
   /** Ask the worker to flush and close its handle before terminating it. */

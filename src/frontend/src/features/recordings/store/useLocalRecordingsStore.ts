@@ -1,4 +1,7 @@
 import { areUploadsPaused, isRateLimitError } from '@/api/rateLimits'
+import { fetchApi } from '@/api/fetchApi'
+import { getFile } from '@/features/files/api/getFile'
+import type { ApiUser } from '@/features/auth/api/ApiUser'
 import { ApiError } from '@/api/ApiError'
 import { keys } from '@/api/queryKeys.ts'
 import { queryClient } from '@/api/queryClient.ts'
@@ -23,10 +26,12 @@ import {
   withRecordingLock,
 } from '../recorder/opfs'
 import {
-  clearOpfsFinalizationCheckpoints,
   deleteRecordingMetadata,
+  deleteSharedUploadCheckpoints,
   readRecordingMetadata,
+  readSharedUploadCheckpoint,
   saveRecordingMetadata,
+  saveSharedUploadCheckpoint,
 } from '../recorder/opfsMetadata'
 import {
   forgetInspectedRecording,
@@ -41,9 +46,22 @@ export const hasLocalAudio = (recording: StoredRecording) =>
   ((recording.storage === 'opfs'
     ? recording.totalBytes > 0
     : recording.chunkCount > 0) ||
-    Boolean(recording.finalizationFileId))
+    Boolean(recording.ownerId && recording.finalizationFileId))
 
-const uploadsInProgress = new Set<string>()
+/** Unowned audio is shared within the browser profile once signed in. */
+export const canAccessLocalRecording = (
+  recording: StoredRecording,
+  accountId: string | null
+) =>
+  Boolean(accountId && (!recording.ownerId || recording.ownerId === accountId))
+
+export const LOCAL_RECORDING_ACCOUNT_KEY = 'web-recording-session-account'
+const uploadsInProgress = new Map<string, AbortController>()
+// A manual retry of shared audio authorizes only the current account and tab.
+const sharedUploadRequests = new Map<string, string>()
+const sharedCheckpointsInMemory = new Map<string, Map<string, string | null>>()
+const API_TIMEOUT_MS = 60_000
+const LEGACY_TRANSFER_TIMEOUT_MS = 20 * 60_000
 
 // Only legacy metadata goes through Zustand persistence. Updating an OPFS row
 // must not overwrite legacy metadata that another tab may have changed.
@@ -70,22 +88,97 @@ const legacyMetadataStorage = createJSONStorage(() => {
   }
 })
 
+/** Check the server session before exposing or transferring local audio. */
+export async function requireRecordingOwner(
+  ownerId: string,
+  signal?: AbortSignal
+) {
+  const accountChanged = () =>
+    new DOMException('Recording account changed', 'AbortError')
+  const activeOwner = () => useLocalRecordingsStore.getState().activeOwnerId
+  if (activeOwner() !== ownerId) throw accountChanged()
+  const user = await fetchApi<Pick<ApiUser, 'id'>>('/users/me', {
+    cache: 'no-store',
+    signal: AbortSignal.any([
+      AbortSignal.timeout(API_TIMEOUT_MS),
+      ...(signal ? [signal] : []),
+    ]),
+  })
+  if (user?.id !== ownerId || activeOwner() !== ownerId) throw accountChanged()
+}
+
 const uploadRecording = async (recordingId: string) => {
   const storeState = useLocalRecordingsStore.getState()
   const recording = storeState.getRecordingById(recordingId)
-  if (!recording) return
+  const ownerId = storeState.activeOwnerId
+  if (!ownerId || !recording || !canAccessLocalRecording(recording, ownerId))
+    return
+  const isShared = !recording.ownerId
+  if (isShared && sharedUploadRequests.get(recordingId) !== ownerId) return
   if (!hasLocalAudio(recording) || uploadsInProgress.has(recordingId)) return
   const isOpfs = recording.storage === 'opfs'
+  const controller = new AbortController()
+  const requestSignal = () =>
+    AbortSignal.any([controller.signal, AbortSignal.timeout(API_TIMEOUT_MS)])
+
+  const saveCheckpoint = (fileId?: string) => {
+    if (isShared) {
+      try {
+        saveSharedUploadCheckpoint(recordingId, ownerId, fileId)
+        sharedCheckpointsInMemory.get(recordingId)?.delete(ownerId)
+      } catch {
+        // A full localStorage must not prevent finalizing the current transfer.
+        const checkpoints =
+          sharedCheckpointsInMemory.get(recordingId) ?? new Map()
+        // A failed clear must also override the stale value on disk.
+        checkpoints.set(ownerId, fileId ?? null)
+        sharedCheckpointsInMemory.set(recordingId, checkpoints)
+      }
+      return
+    }
+    storeState.updateRecording(recordingId, { finalizationFileId: fileId })
+    if (isOpfs) {
+      try {
+        saveRecordingMetadata(recordingId, {
+          ...recording,
+          finalizationFileId: fileId,
+        })
+      } catch {
+        console.warn('Recording upload checkpoint could not be persisted')
+      }
+    }
+  }
 
   const upload = async () => {
     // The upload may have waited for a recording or another tab's recovery.
     if (areUploadsPaused()) return
-    let fileId = isOpfs
-      ? readRecordingMetadata(recordingId).finalizationFileId
-      : recording.finalizationFileId
+    await requireRecordingOwner(ownerId, controller.signal)
+    const savedCheckpoint =
+      (isOpfs && readRecordingMetadata(recordingId).finalizationFileId) ||
+      recording.finalizationFileId
+    let fileId = savedCheckpoint
+    if (isShared) {
+      const cached = sharedCheckpointsInMemory.get(recordingId)?.get(ownerId)
+      fileId =
+        cached === undefined
+          ? readSharedUploadCheckpoint(recordingId, ownerId)
+          : (cached ?? undefined)
+      // Older versions saved a file ID without an account. Resume it only
+      // after checking the server owner, and leave the draft shared.
+      if (!fileId && savedCheckpoint) {
+        const file = await getFile(savedCheckpoint, requestSignal())
+        if (file?.creator?.id === ownerId) fileId = savedCheckpoint
+      }
+    }
 
     // A previous tab may have already finished and removed this recording.
-    const storedFile = isOpfs ? await openRecording(recordingId) : undefined
+    const storedFile = isOpfs
+      ? await openRecording(recordingId, recording.ownerId)
+      : undefined
+    if (isShared && !fileId && !(await chunkStore.hasRecording(recordingId))) {
+      storeState.forgetRecording(recordingId)
+      return
+    }
     const recovered =
       storedFile && !fileId
         ? (await inspectRecording(storedFile, recording.filename)).audio
@@ -109,7 +202,13 @@ const uploadRecording = async (recordingId: string) => {
         createdAt: new Date(recording.createdAt).toISOString(),
         source: recording.source,
         language: recording.language,
+        signal: requestSignal(),
       })
+      // Another tab can switch the session between /users/me and the POST.
+      // Verify the signed upload belongs to the owner before sending audio.
+      controller.signal.throwIfAborted()
+      if (pendingFile.creator?.id !== ownerId)
+        throw new DOMException('Upload owner changed', 'AbortError')
 
       const onProgress = (percent: number) =>
         storeState.updateRecording(recordingId, {
@@ -118,15 +217,20 @@ const uploadRecording = async (recordingId: string) => {
       if (recovered) {
         await uploadFile(
           pendingFile.policy,
-          pendingFile.acl ?? 'private',
+          pendingFile.acl,
           recovered.file,
-          onProgress
+          onProgress,
+          controller.signal
         )
       } else {
         await uploadManager.uploadRecording({
           recordingId,
           url: pendingFile.policy,
           method: 'PUT',
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(LEGACY_TRANSFER_TIMEOUT_MS),
+          ]),
           totalBytes: recording.totalBytes,
           contentType: recording.mimeType || 'audio/webm',
           headers:
@@ -139,45 +243,43 @@ const uploadRecording = async (recordingId: string) => {
       fileId = pendingFile.id
       // Persist the checkpoint immediately after the PUT so a throttled
       // finalization can retry without transferring the audio again.
-      if (isOpfs)
-        saveRecordingMetadata(recordingId, {
-          ...recording,
-          finalizationFileId: fileId,
-        })
-      storeState.updateRecording(recordingId, { finalizationFileId: fileId })
+      saveCheckpoint(fileId)
     }
 
+    await requireRecordingOwner(ownerId, controller.signal)
     try {
-      await markUploadEnded(fileId)
+      await markUploadEnded(fileId, requestSignal())
     } catch (error) {
       if (error instanceof ApiError && error.statusCode === 404) {
-        if (isOpfs)
-          saveRecordingMetadata(recordingId, {
-            ...recording,
-            finalizationFileId: undefined,
-          })
-        storeState.updateRecording(recordingId, {
-          finalizationFileId: undefined,
-        })
+        // A 404 can also mean that the active session changed after the PUT.
+        await requireRecordingOwner(ownerId, controller.signal)
+        saveCheckpoint(undefined)
       }
       throw error
     }
 
     if (isOpfs) {
-      await deleteRecordingFile(recordingId)
+      await deleteRecordingFile(recordingId, recording.ownerId)
       deleteRecordingMetadata(recordingId)
     } else {
       await chunkStore.clearRecording(recordingId)
     }
+    if (isShared) deleteSharedUploadCheckpoints(recordingId)
     storeState.forgetRecording(recordingId)
     void queryClient.invalidateQueries({ queryKey: [keys.files] })
   }
 
   try {
-    uploadsInProgress.add(recordingId)
+    uploadsInProgress.set(recordingId, controller)
 
-    if (isOpfs) {
-      await withRecordingLock(recordingId, upload, { wait: true })
+    if (
+      isOpfs ||
+      (isShared && typeof navigator.locks?.request === 'function')
+    ) {
+      await withRecordingLock(recordingId, upload, {
+        wait: true,
+        signal: controller.signal,
+      })
     } else {
       await upload()
     }
@@ -187,11 +289,20 @@ const uploadRecording = async (recordingId: string) => {
       return
     }
     // Rate-limited uploads go back to the queue, which is paused until the user resumes.
-    const requeue =
-      isRateLimitError(error) ||
+    const requeue = isRateLimitError(error)
+    const accountChanged =
+      controller.signal.aborted ||
       (error instanceof DOMException && error.name === 'AbortError')
+    if (
+      isShared &&
+      controller.signal.aborted &&
+      sharedUploadRequests.has(recordingId)
+    )
+      // The next account has already requested its own upload of this draft.
+      return
+    if (!requeue || accountChanged) sharedUploadRequests.delete(recordingId)
     useLocalRecordingsStore.getState().updateRecording(recordingId, {
-      status: requeue ? 'stopped' : 'upload_failed',
+      status: accountChanged ? 'exited' : requeue ? 'stopped' : 'upload_failed',
       uploadError: requeue || !(error instanceof Error) ? null : error.message,
     })
   } finally {
@@ -207,16 +318,15 @@ const uploadRecording = async (recordingId: string) => {
 export const createLocalRecordingFile = async (
   recordingId: string
 ): Promise<File> => {
-  const recording = useLocalRecordingsStore
-    .getState()
-    .getRecordingById(recordingId)
-  if (!recording) {
-    throw new Error('Recording not found')
-  }
+  const store = useLocalRecordingsStore.getState()
+  const recording = store.getRecordingById(recordingId)
+  const ownerId = recording?.ownerId ?? store.activeOwnerId
+  if (!recording || !ownerId) throw new Error('Recording not found')
+  await requireRecordingOwner(ownerId)
 
   if (recording.storage === 'opfs') {
     const file = await withRecordingLock(recordingId, async () => {
-      const original = await openRecording(recordingId)
+      const original = await openRecording(recordingId, recording.ownerId)
       if (recording.status === 'damaged') {
         return new File([original], recording.filename, {
           type: OGG_MIME_TYPE,
@@ -226,6 +336,8 @@ export const createLocalRecordingFile = async (
     })
     if (!file)
       throw new Error('No complete audio was found or the recording is in use')
+    if (useLocalRecordingsStore.getState().activeOwnerId !== ownerId)
+      throw new DOMException('Recording account changed', 'AbortError')
     return file
   }
 
@@ -234,29 +346,55 @@ export const createLocalRecordingFile = async (
     chunks.push(chunk)
   }
 
+  if (useLocalRecordingsStore.getState().activeOwnerId !== ownerId)
+    throw new DOMException('Recording account changed', 'AbortError')
   return new File(chunks, recording.filename, {
     type: recording.mimeType || 'audio/webm',
   })
 }
 
 type LocalRecordingsState = {
+  activeOwnerId: string | null
+  setActiveOwner: (id: string | null) => void
   recordingsById: Record<string, StoredRecording>
   upsertRecording: (recording: StoredRecording) => void
   updateRecording: (
     recordingId: string,
-    patch: Partial<Omit<StoredRecording, 'id' | 'createdAt'>>
+    patch: Partial<
+      Omit<StoredRecording, 'id' | 'createdAt' | 'ownerId' | 'storage'>
+    >
   ) => void
   removeRecording: (recordingId: string) => Promise<void>
   forgetRecording: (recordingId: string) => void
   getRecordingById: (recordingId: string) => StoredRecording | null
   getAllRecordings: () => StoredRecording[]
   requestUpload: (recordingId: string) => Promise<void>
-  clearFinalizationCheckpoints: () => void
 }
 
 export const useLocalRecordingsStore = create<LocalRecordingsState>()(
   persist(
     (set, get) => ({
+      activeOwnerId: null,
+      setActiveOwner: (activeOwnerId) => {
+        if (get().activeOwnerId === activeOwnerId) return
+        for (const controller of uploadsInProgress.values()) controller.abort()
+        const recordingsById = { ...get().recordingsById }
+        for (const id of sharedUploadRequests.keys()) {
+          const recording = recordingsById[id]
+          if (
+            recording &&
+            (recording.status === 'stopped' || recording.status === 'uploading')
+          ) {
+            recordingsById[id] = {
+              ...recording,
+              status: 'exited',
+              uploadProgress: 0,
+            }
+          }
+        }
+        sharedUploadRequests.clear()
+        set({ activeOwnerId, recordingsById })
+      },
       recordingsById: {},
       upsertRecording: (recording) => {
         if (recording.storage === 'opfs' && recording.status === 'recording') {
@@ -288,23 +426,37 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
         }),
       removeRecording: async (recordingId) => {
         const recording = get().recordingsById[recordingId]
-        if (!recording || uploadsInProgress.has(recordingId)) return
-        if (recording.storage === 'opfs') {
-          const removed = await withRecordingLock(recordingId, async () => {
-            await deleteRecordingFile(recordingId)
+        const ownerId = recording?.ownerId ?? get().activeOwnerId
+        if (!recording || !ownerId || uploadsInProgress.has(recordingId)) return
+        await requireRecordingOwner(ownerId)
+        const isShared = !recording.ownerId
+        const remove = async () => {
+          if (recording.storage === 'opfs') {
+            await deleteRecordingFile(recordingId, recording.ownerId)
             deleteRecordingMetadata(recordingId)
-            return true
-          })
+          } else {
+            await chunkStore.clearRecording(recordingId)
+          }
+          if (isShared) deleteSharedUploadCheckpoints(recordingId)
+          get().forgetRecording(recordingId)
+          return true
+        }
+        if (
+          recording.storage === 'opfs' ||
+          (isShared && typeof navigator.locks?.request === 'function')
+        ) {
+          const removed = await withRecordingLock(recordingId, remove)
           if (!removed) throw new Error('Recording is in use')
         } else {
-          await chunkStore.clearRecording(recordingId)
+          await remove()
         }
-        get().forgetRecording(recordingId)
       },
       forgetRecording: (recordingId) =>
         set((state) => {
           const recording = state.recordingsById[recordingId]
           if (!recording) return state
+          sharedUploadRequests.delete(recordingId)
+          sharedCheckpointsInMemory.delete(recordingId)
           if (recording.storage === 'opfs')
             forgetInspectedRecording(recordingId)
           const next = { ...state.recordingsById }
@@ -313,23 +465,23 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
         }),
       getRecordingById: (recordingId) =>
         get().recordingsById[recordingId] ?? null,
-      getAllRecordings: () =>
-        Object.values(get().recordingsById).filter(hasLocalAudio),
-      clearFinalizationCheckpoints: () => {
-        clearOpfsFinalizationCheckpoints()
-        set((state) => ({
-          recordingsById: Object.fromEntries(
-            Object.entries(state.recordingsById).map(([id, recording]) => [
-              id,
-              { ...recording, finalizationFileId: undefined },
-            ])
-          ),
-        }))
+      getAllRecordings: () => {
+        const { activeOwnerId, recordingsById } = get()
+        return activeOwnerId
+          ? Object.values(recordingsById).filter(
+              (recording) =>
+                canAccessLocalRecording(recording, activeOwnerId) &&
+                hasLocalAudio(recording)
+            )
+          : []
       },
       requestUpload: async (recordingId) => {
         const recording = get().recordingsById[recordingId]
+        const ownerId = get().activeOwnerId
         if (
           !recording ||
+          !ownerId ||
+          !canAccessLocalRecording(recording, ownerId) ||
           !hasLocalAudio(recording) ||
           recording.status === 'uploading' ||
           recording.status === 'recording' ||
@@ -338,6 +490,7 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
         ) {
           return
         }
+        if (!recording.ownerId) sharedUploadRequests.set(recordingId, ownerId)
         get().updateRecording(recordingId, {
           status: 'stopped',
           uploadError: null,
@@ -390,8 +543,11 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
 
 function checkUploads() {
   if (areUploadsPaused() || uploadsInProgress.size > 0) return
-  const recordings = Object.values(
-    useLocalRecordingsStore.getState().recordingsById
+  const { activeOwnerId, recordingsById } = useLocalRecordingsStore.getState()
+  if (!activeOwnerId) return
+  const recordings = Object.values(recordingsById).filter(
+    ({ id, ownerId }) =>
+      (ownerId ?? sharedUploadRequests.get(id)) === activeOwnerId
   )
   const isUploading = recordings.some(
     (recording) =>
@@ -412,7 +568,10 @@ function checkUploads() {
 }
 
 useLocalRecordingsStore.subscribe((newState, prevState) => {
-  if (newState.recordingsById !== prevState?.recordingsById) {
+  if (
+    newState.recordingsById !== prevState?.recordingsById ||
+    newState.activeOwnerId !== prevState.activeOwnerId
+  ) {
     checkUploads()
   }
 })
@@ -442,6 +601,7 @@ function discoverLegacyRecordings() {
           : 'webm'
       store.upsertRecording({
         id: recordingId,
+        ownerId: current?.ownerId,
         createdAt: current?.createdAt ?? timestamp,
         updatedAt: current?.updatedAt ?? timestamp,
         filename: current?.filename || `Recording-${recordingId}.${extension}`,
@@ -452,6 +612,7 @@ function discoverLegacyRecordings() {
         durationMs: current?.durationMs ?? 0,
         uploadProgress: 0,
         uploadError: null,
+        finalizationFileId: current?.finalizationFileId,
         source: 'web_recording',
         language: current?.language ?? 'fr',
       })
@@ -477,13 +638,13 @@ function discoverLegacyRecordings() {
 }
 
 /** Inspect a closed file under its lock, retaining a row for damaged audio. */
-async function recoverOpfsRecording(id: string) {
+async function recoverOpfsRecording(id: string, ownerId: string) {
   const store = useLocalRecordingsStore.getState()
   const current = store.getRecordingById(id)
   const saved = readRecordingMetadata(id)
   let file: File
   try {
-    file = await openRecording(id)
+    file = await openRecording(id, ownerId)
   } catch (error) {
     if (!isMissingRecording(error)) throw error
     deleteRecordingMetadata(id)
@@ -493,13 +654,14 @@ async function recoverOpfsRecording(id: string) {
   const filename = saved.filename ?? current?.filename ?? `Recording-${id}.ogg`
   const { audio, empty } = await inspectRecording(file, filename)
   if (empty) {
-    await deleteRecordingFile(id)
+    await deleteRecordingFile(id, ownerId)
     deleteRecordingMetadata(id)
     return false
   }
 
   store.upsertRecording({
     id,
+    ownerId,
     storage: 'opfs',
     createdAt: saved.createdAt ?? current?.createdAt ?? file.lastModified,
     updatedAt: file.lastModified,
@@ -520,13 +682,13 @@ async function recoverOpfsRecording(id: string) {
 }
 
 /** Preserve any audio from a failed session and remove only confirmed empty artifacts. */
-export async function recoverFailedRecording(id: string) {
+export async function recoverFailedRecording(id: string, ownerId: string) {
   const store = useLocalRecordingsStore.getState()
   const failed = store.getRecordingById(id)
   try {
     const recovered = await withRecordingLock(
       id,
-      () => recoverOpfsRecording(id),
+      () => recoverOpfsRecording(id, ownerId),
       { wait: true }
     )
     if (recovered) return
@@ -537,39 +699,84 @@ export async function recoverFailedRecording(id: string) {
   if (store.getRecordingById(id) === failed) store.forgetRecording(id)
 }
 
-let opfsDiscovery: Promise<void> | undefined
+const discoveryByOwner = new Map<string, Promise<void>>()
+const checkedLegacyCheckpoints = new Set<string>()
 
 /**
- * Refresh the recovery queue from both stores. Calls share any in-progress
- * scan so polling and visibility changes cannot start overlapping discovery.
+ * With no chunks left, there is no shared audio to upload. Only the server
+ * file's owner can use the remaining checkpoint to retry finalization.
  */
-export async function discoverLocalRecordings() {
-  const legacyScan = discoverLegacyRecordings()
-  if (!navigator.storage?.getDirectory || !navigator.locks?.request)
-    return legacyScan
-  opfsDiscovery ??= discoverOpfsRecordings().finally(() => {
-    opfsDiscovery = undefined
-  })
-  await Promise.all([legacyScan, opfsDiscovery])
+async function verifyLegacyOwnership(ownerId: string) {
+  const store = useLocalRecordingsStore.getState()
+  for (const recording of Object.values(store.recordingsById)) {
+    if (useLocalRecordingsStore.getState().activeOwnerId !== ownerId) return
+    if (
+      recording.storage === 'opfs' ||
+      recording.ownerId ||
+      recording.chunkCount > 0 ||
+      !recording.finalizationFileId
+    )
+      continue
+    const key = `${ownerId}:${recording.id}:${recording.finalizationFileId}`
+    if (checkedLegacyCheckpoints.has(key)) continue
+    try {
+      const file = await getFile(
+        recording.finalizationFileId,
+        AbortSignal.timeout(API_TIMEOUT_MS)
+      )
+      if (useLocalRecordingsStore.getState().activeOwnerId !== ownerId) return
+      checkedLegacyCheckpoints.add(key)
+      if (
+        file?.creator?.id === ownerId &&
+        store.getRecordingById(recording.id) === recording
+      ) {
+        store.upsertRecording({ ...recording, ownerId, updatedAt: Date.now() })
+      }
+    } catch {
+      // Retry transient verification failures during a later discovery pass.
+    }
+  }
 }
 
-async function discoverOpfsRecordings() {
+/** Recover legacy IndexedDB drafts and scan OPFS for the signed-in account. */
+export async function discoverLocalRecordings() {
+  const ownerId = useLocalRecordingsStore.getState().activeOwnerId
+  if (!ownerId) return
+  const running = discoveryByOwner.get(ownerId)
+  if (running) return running
+
+  const discovery = Promise.all([
+    discoverLegacyRecordings().then(() => verifyLegacyOwnership(ownerId)),
+    typeof navigator.storage?.getDirectory === 'function' &&
+    typeof navigator.locks?.request === 'function'
+      ? discoverOpfsRecordings(ownerId)
+      : undefined,
+  ])
+    .then(() => undefined)
+    .finally(() => discoveryByOwner.delete(ownerId))
+  discoveryByOwner.set(ownerId, discovery)
+  return discovery
+}
+
+async function discoverOpfsRecordings(ownerId: string) {
   const store = useLocalRecordingsStore.getState()
   const known = Object.values(store.recordingsById).filter(
     (recording) =>
+      recording.ownerId === ownerId &&
       recording.storage === 'opfs' &&
       ['exited', 'upload_failed', 'damaged'].includes(recording.status)
   )
   const ids = new Set<string>()
   try {
-    for await (const id of listRecordingIds()) {
+    for await (const id of listRecordingIds(ownerId)) {
       ids.add(id)
       if (store.getRecordingById(id)) continue
       try {
         // Files are visible while being written. Only inspect a file after
         // claiming its recording lock, which also prevents upload or discard.
         await withRecordingLock(id, async () => {
-          if (!store.getRecordingById(id)) await recoverOpfsRecording(id)
+          if (!store.getRecordingById(id))
+            await recoverOpfsRecording(id, ownerId)
         })
       } catch (error) {
         if (!isMissingRecording(error))

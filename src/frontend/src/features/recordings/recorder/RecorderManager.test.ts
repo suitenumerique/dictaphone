@@ -118,7 +118,7 @@ async function startRecorder() {
     onFinished,
     onError: vi.fn(),
   })
-  await manager.start('id', file.name)
+  await manager.start('id', 'owner', file.name)
   return { manager, onFinished }
 }
 

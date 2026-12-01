@@ -4,7 +4,10 @@ import { fetchUser } from './fetchUser'
 import { type ApiUser } from './ApiUser'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { clearRateLimits } from '@/api/rateLimits'
-import { useLocalRecordingsStore } from '@/features/recordings/store/useLocalRecordingsStore'
+import {
+  LOCAL_RECORDING_ACCOUNT_KEY,
+  useLocalRecordingsStore,
+} from '@/features/recordings/store/useLocalRecordingsStore'
 import { logoutUrl } from '../utils/logoutUrl'
 import { useConfig } from '@/api/useConfig'
 import { updateUserPreferences } from '@/features/auth/api/updateUserPreferences'
@@ -57,27 +60,30 @@ export const useUser = (
     queryKey,
     queryFn: () => fetchUser(options),
     staleTime: Infinity,
+    refetchOnWindowFocus: 'always',
     enabled: !isConfigLoading,
   })
 
   const previousUserId = useRef<string | false | undefined>(undefined)
 
   useEffect(() => {
-    if (query.status !== 'success') return
-
+    if (query.status !== 'success' || query.isFetching) return
     const currentUserId = query.data === false ? false : query.data.id
-    if (previousUserId.current === undefined) {
-      previousUserId.current = currentUserId
-      return
-    }
-
-    if (previousUserId.current !== currentUserId) {
-      previousUserId.current = currentUserId
-      useLocalRecordingsStore.getState().clearFinalizationCheckpoints()
+    if (
+      previousUserId.current !== undefined &&
+      previousUserId.current !== currentUserId
+    ) {
       clearRateLimits()
       void queryClient.refetchQueries({ queryKey: [keys.config] })
     }
-  }, [query.data, query.status])
+    previousUserId.current = currentUserId
+    useLocalRecordingsStore.getState().setActiveOwner(currentUserId || null)
+    try {
+      localStorage.setItem(LOCAL_RECORDING_ACCOUNT_KEY, currentUserId || '')
+    } catch {
+      // Account checks on the server still protect audio if storage is blocked.
+    }
+  }, [query.data, query.isFetching, query.status])
 
   const { mutate: updateUserMutation } = useMutation({
     mutationFn: updateUserPreferences,
@@ -114,6 +120,12 @@ export const useUser = (
   const logout = useCallback(() => {
     // terminateSupportSession()
     terminateAnalyticsSession()
+    useLocalRecordingsStore.getState().setActiveOwner(null)
+    try {
+      localStorage.setItem(LOCAL_RECORDING_ACCOUNT_KEY, '')
+    } catch {
+      // Other tabs recheck authentication before opening or uploading audio.
+    }
     window.location.href = logoutUrl()
   }, [])
 

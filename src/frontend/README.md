@@ -39,7 +39,12 @@ Use a disposable browser profile against a test deployment over HTTPS or localho
 4. Repeat while the tab is backgrounded, while the device is locked, under CPU contention, and after disconnecting the active microphone. Check the decoded marker sequence for gaps and verify that a sustained capture failure leaves an interruption message and any recoverable audio.
 5. On a disposable profile with limited disk or origin quota, verify startup rejection, the warning and clean stop as storage fills, and recovery after an actual quota error. Confirm previous recordings remain available.
 6. Keep the recordings list open in a second tab while the first records. Check that the active file is hidden, then that it appears after a crash. Retry or discard from one tab and confirm the other cannot simultaneously act on the same file.
-7. With the previous release, leave an IndexedDB recording waiting for upload and interrupt another during capture. Upgrade the same origin and profile, then verify both can still be downloaded or uploaded from the recordings list.
+7. Leave an ownerless IndexedDB draft and upgrade using the same profile. Sign in as a different account and verify that the draft appears and can be uploaded manually to that account. If the draft has a checkpoint from another account, verify that retry starts a new upload.
+8. Stop a recording or leave it interrupted while signed in as account A, then sign in as account B in another tab. Verify B cannot list, download, discard, or upload A's draft. Sign back in as A and verify the draft can still be recovered.
+
+### Upgrading from unowned browser storage
+
+Any signed-in account using the same browser profile can manually upload ownerless IndexedDB drafts. The upload goes to the account that starts it, and only that account can resume its upload checkpoint. OPFS drafts are available only to the account that recorded them.
 
 For each downloaded test file, verify the duration and mono Opus stream and run a full decode. Compare the decoded markers with the input signal to distinguish gaps from tail loss.
 

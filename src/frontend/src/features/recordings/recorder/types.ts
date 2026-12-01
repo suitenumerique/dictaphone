@@ -20,7 +20,6 @@ export type StoredRecordingStatus =
 
 export type StoredRecording = {
   id: string
-  storage?: 'opfs'
   createdAt: number
   updatedAt: number
   filename: string
@@ -31,11 +30,16 @@ export type StoredRecording = {
   durationMs: number
   uploadProgress: number
   uploadError: string | null
-  // Set once the audio is stored, so a throttled finalization never re-uploads it.
+  // Owned drafts resume here after the audio is stored. Shared drafts store
+  // new checkpoints separately by destination account.
   finalizationFileId?: string
   source: 'web_recording'
   language: TranscriptionLanguage
-}
+} & (
+  | { storage: 'opfs'; ownerId: string }
+  // Only legacy IndexedDB drafts can be shared within the browser profile.
+  | { storage?: undefined; ownerId?: string }
+)
 
 export type StoredChunk = {
   id?: number

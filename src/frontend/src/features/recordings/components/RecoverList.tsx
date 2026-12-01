@@ -1,5 +1,6 @@
 import { useUploadsPaused } from '@/api/rateLimits'
 import {
+  canAccessLocalRecording,
   createLocalRecordingFile,
   discoverLocalRecordings,
   hasLocalAudio,
@@ -39,12 +40,14 @@ const downloadFile = (file: File) => {
 export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
   const { t } = useTranslation(['recordings', 'shared', 'upload'])
   const uploadsPaused = useUploadsPaused()
+  const ownerId = useLocalRecordingsStore((state) => state.activeOwnerId)
   const [openDropdownId, setOpenDropdownId] = useState<string | null>(null)
   const recordingsById = useLocalRecordingsStore(
     (state) => state.recordingsById
   )
   const [actionError, setActionError] = useState(false)
   useEffect(() => {
+    if (!ownerId) return
     const refresh = () => {
       if (document.visibilityState === 'visible') void discoverLocalRecordings()
     }
@@ -56,25 +59,26 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [])
+  }, [ownerId])
 
   const queuedRecordings = useMemo(
     () =>
       Object.values(recordingsById)
         .filter(
           (recording) =>
-            recording.status === 'damaged' ||
-            ((recording.status === 'stopped' ||
-              recording.status === 'uploading' ||
-              recording.status === 'exited' ||
-              recording.status === 'upload_failed') &&
-              hasLocalAudio(recording))
+            canAccessLocalRecording(recording, ownerId) &&
+            (recording.status === 'damaged' ||
+              ((recording.status === 'stopped' ||
+                recording.status === 'uploading' ||
+                recording.status === 'exited' ||
+                recording.status === 'upload_failed') &&
+                hasLocalAudio(recording)))
         )
         .sort((a, b) => b.updatedAt - a.updatedAt),
-    [recordingsById]
+    [recordingsById, ownerId]
   )
 
-  if (queuedRecordings.length === 0 && !actionError) {
+  if (!ownerId || (queuedRecordings.length === 0 && !actionError)) {
     return null
   }
 
@@ -158,9 +162,11 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
                         {t('upload:rateLimit.saved')}
                       </p>
                     )}
-                    {isPaused && recording.finalizationFileId && (
-                      <p>{t('upload:rateLimit.finalizing')}</p>
-                    )}
+                    {isPaused &&
+                      recording.ownerId &&
+                      recording.finalizationFileId && (
+                        <p>{t('upload:rateLimit.finalizing')}</p>
+                      )}
                     {isDamaged && <p>{t('recordings:localQueue.damaged')}</p>}
                     <div className="recordings-recovery-alert__item-meta">
                       {!isDamaged && (

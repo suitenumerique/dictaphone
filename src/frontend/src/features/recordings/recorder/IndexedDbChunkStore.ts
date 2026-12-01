@@ -78,6 +78,11 @@ export class IndexedDbChunkStore {
     return recordings
   }
 
+  /** Check whether any audio remains after waiting for another tab. */
+  public async hasRecording(recordingId: string) {
+    return (await this.getFirstChunkAtOrAfter(recordingId, 0)) !== null
+  }
+
   public async *getChunkStream(recordingId: string) {
     // Do not keep one transaction open across `yield`.
     // IndexedDB auto-commits transactions once control returns to the event loop,

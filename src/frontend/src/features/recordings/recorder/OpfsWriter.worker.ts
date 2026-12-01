@@ -31,7 +31,7 @@ function fail(error: unknown) {
 self.onmessage = async ({ data }: MessageEvent<WriterRequest>) => {
   try {
     if (data.type === 'open') {
-      const directory = await recordingDirectory(true)
+      const directory = await recordingDirectory(data.ownerId, true)
       const file = await directory.getFileHandle(recordingName(data.id), {
         create: true,
       })

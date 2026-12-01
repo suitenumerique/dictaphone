@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { readRecordingMetadata } from './opfsMetadata'
+import {
+  deleteSharedUploadCheckpoints,
+  readRecordingMetadata,
+  readSharedUploadCheckpoint,
+  saveSharedUploadCheckpoint,
+} from './opfsMetadata'
 
 function stubMetadata(value: string | null) {
   vi.stubGlobal('localStorage', {
@@ -52,4 +57,25 @@ it('treats inaccessible localStorage as empty', () => {
     },
   })
   expect(readRecordingMetadata('recording')).toEqual({})
+})
+
+it('keeps checkpoints scoped to each account until the shared draft is removed', () => {
+  const values = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key),
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  })
+
+  saveSharedUploadCheckpoint('draft', 'account-a', 'file-a')
+  expect(readSharedUploadCheckpoint('draft', 'account-b')).toBeUndefined()
+  saveSharedUploadCheckpoint('draft', 'account-b', 'file-b')
+  expect(readSharedUploadCheckpoint('draft', 'account-a')).toBe('file-a')
+
+  saveSharedUploadCheckpoint('draft', 'account-a', undefined)
+  expect(readSharedUploadCheckpoint('draft', 'account-a')).toBeUndefined()
+  expect(readSharedUploadCheckpoint('draft', 'account-b')).toBe('file-b')
+
+  deleteSharedUploadCheckpoints('draft')
+  expect(readSharedUploadCheckpoint('draft', 'account-b')).toBeUndefined()
 })

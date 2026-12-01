@@ -1,7 +1,33 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { acquireRecordingLock, withRecordingLock } from './opfs'
+import {
+  acquireRecordingLock,
+  recordingDirectory,
+  withRecordingLock,
+} from './opfs'
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('opens OPFS within the account directory', async () => {
+  const ownerDirectory = {}
+  const openOwnerDirectory = vi.fn().mockResolvedValue(ownerDirectory)
+  const getDirectoryHandle = vi.fn().mockResolvedValue({
+    getDirectoryHandle: openOwnerDirectory,
+  })
+  vi.stubGlobal('navigator', {
+    storage: { getDirectory: async () => ({ getDirectoryHandle }) },
+  })
+
+  await expect(recordingDirectory('account-a')).resolves.toBe(ownerDirectory)
+  expect(getDirectoryHandle).toHaveBeenCalledExactlyOnceWith(
+    'web-recordings-v2',
+    {
+      create: false,
+    }
+  )
+  expect(openOwnerDirectory).toHaveBeenCalledWith('account-a', {
+    create: false,
+  })
+})
 
 it('keeps recovery out while recording and allows immediate reuse after release', async () => {
   const held = new Set<string>()
@@ -35,7 +61,7 @@ it('keeps recovery out while recording and allows immediate reuse after release'
     withRecordingLock('example', async () => 'recovered')
   ).resolves.toBe('recovered')
   expect(request).toHaveBeenCalledWith(
-    'web-recordings-v1/example',
+    'web-recordings-v2/example',
     { ifAvailable: true },
     expect.any(Function)
   )

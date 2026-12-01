@@ -35,7 +35,7 @@ afterEach(() => {
 
 it('waits for the worker before sending the next write or closing', async () => {
   const { writer, worker, onFlush } = setup()
-  const open = writer.open('recording')
+  const open = writer.open('recording', 'owner')
   worker.respond({ type: 'ack' })
   await open
 
@@ -81,7 +81,7 @@ it('waits for the worker before sending the next write or closing', async () => 
 it('rejects a stalled worker and reports the failure', async () => {
   vi.useFakeTimers()
   const { writer, worker, onError } = setup()
-  const open = writer.open('recording')
+  const open = writer.open('recording', 'owner')
   const failed = expect(open).rejects.toThrow('timed out')
   await vi.advanceTimersByTimeAsync(5000)
   await failed

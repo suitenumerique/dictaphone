@@ -5,6 +5,8 @@ import type { StoredRecording } from './types'
 // One key per recording lets different tabs update unrelated upload checkpoints
 // without writing a shared queue snapshot.
 const METADATA_PREFIX = 'web-recording-v1:'
+const SHARED_UPLOAD_PREFIX = 'web-recording-shared-upload:'
+const sharedCheckpointSchema = z.record(z.string(), z.string().min(1))
 type Metadata = Pick<
   StoredRecording,
   'createdAt' | 'filename' | 'language' | 'finalizationFileId'
@@ -60,19 +62,43 @@ export function deleteRecordingMetadata(id: string) {
   }
 }
 
-/** Drop server-side upload IDs on account changes while retaining the local audio metadata. */
-export function clearOpfsFinalizationCheckpoints() {
+function readSharedUploadCheckpoints(id: string): Record<string, string> {
   try {
-    for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith(METADATA_PREFIX)) continue
-      const id = key.slice(METADATA_PREFIX.length)
-      const metadata = readRecordingMetadata(id)
-      if (metadata.finalizationFileId) {
-        const { finalizationFileId: _, ...rest } = metadata
-        localStorage.setItem(key, JSON.stringify(rest))
-      }
-    }
+    const saved: unknown = JSON.parse(
+      localStorage.getItem(SHARED_UPLOAD_PREFIX + id) ?? 'null'
+    )
+    return sharedCheckpointSchema.safeParse(saved).data ?? {}
   } catch {
-    console.warn('Recording upload checkpoints could not be cleared')
+    return {}
+  }
+}
+
+/** A shared draft remains shared, but each account can only resume its own upload. */
+export function readSharedUploadCheckpoint(id: string, accountId: string) {
+  const checkpoints = readSharedUploadCheckpoints(id)
+  return Object.hasOwn(checkpoints, accountId)
+    ? checkpoints[accountId]
+    : undefined
+}
+
+/** Update one account's checkpoint under the draft lock where Web Locks are available. */
+export function saveSharedUploadCheckpoint(
+  id: string,
+  accountId: string,
+  fileId?: string
+) {
+  const checkpoints = {
+    ...readSharedUploadCheckpoints(id),
+    [accountId]: fileId,
+  }
+  localStorage.setItem(SHARED_UPLOAD_PREFIX + id, JSON.stringify(checkpoints))
+}
+
+/** Remove all checkpoints once the shared audio is uploaded or discarded. */
+export function deleteSharedUploadCheckpoints(id: string) {
+  try {
+    localStorage.removeItem(SHARED_UPLOAD_PREFIX + id)
+  } catch {
+    console.warn('Shared recording upload checkpoints could not be removed')
   }
 }

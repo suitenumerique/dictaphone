@@ -13,6 +13,7 @@ import {
 import type { RecorderLifecycleState } from '@/features/recordings/recorder/types'
 import {
   recoverFailedRecording,
+  requireRecordingOwner,
   useLocalRecordingsStore,
 } from '@/features/recordings/store/useLocalRecordingsStore.ts'
 import { useSettingsStore } from '@/features/settings/settingsStore'
@@ -26,6 +27,7 @@ type RecordingError =
   | 'record:errors.microphonePermissionRequired'
   | 'record:errors.microphoneSwitchFailed'
   | 'record:errors.recordingFailed'
+  | 'record:errors.recordingAccountChanged'
   | 'record:errors.recordingFormatDisabled'
   | 'record:errors.recordingInterrupted'
   | 'record:errors.unsupportedRecording'
@@ -38,9 +40,11 @@ type RecordingError =
 export function useRecordingController(autoStart = false) {
   const { t } = useTranslation(['record'])
   const { data: appConfig } = useConfig()
+  const ownerId = useLocalRecordingsStore((state) => state.activeOwnerId)
   const recorderRef = useRef<RecorderManager | null>(null)
   const inputsRef = useRef<AudioInputManager | null>(null)
   const startingRef = useRef(false)
+  const captureOwner = useRef<string | null>(null)
   const splitInFlight = useRef(false)
   const startedAt = useRef<number | null>(null)
   const accumulatedMs = useRef(0)
@@ -81,12 +85,17 @@ export function useRecordingController(autoStart = false) {
           // A clean stop enters the upload queue. Interrupted audio stays local
           // until the user chooses to retry it from the recordings list.
           store.updateRecording(id, {
-            status: interrupted ? 'exited' : 'stopped',
+            status:
+              interrupted ||
+              store.getRecordingById(id)?.ownerId !== store.activeOwnerId
+                ? 'exited'
+                : 'stopped',
             totalBytes: result.file.size,
             durationMs: result.durationMs,
           })
         } else {
-          void recoverFailedRecording(id)
+          const owner = store.getRecordingById(id)?.ownerId
+          if (owner) void recoverFailedRecording(id, owner)
         }
         if (recorderRef.current === recorder && result)
           setRecordingDurationMs(result.durationMs)
@@ -119,6 +128,15 @@ export function useRecordingController(autoStart = false) {
     // Error keys are translated at render time so locale changes keep this session.
   }, [])
 
+  // Stop the original session when switching accounts. Its audio remains
+  // attached to the original owner, and an auth refresh cannot restart capture.
+  useEffect(() => {
+    const recorder = recorderRef.current
+    if (captureOwner.current && captureOwner.current !== ownerId && recorder) {
+      void recorder.stop()
+    }
+  }, [ownerId])
+
   useEffect(() => {
     if (recorderState !== 'recording') return
     const timer = window.setInterval(() => {
@@ -137,14 +155,18 @@ export function useRecordingController(autoStart = false) {
     if (
       !recorder ||
       !inputs ||
+      !ownerId ||
       startingRef.current ||
       !['idle', 'stopped', 'error'].includes(recorder.getState())
     )
       return
 
     startingRef.current = true
+    captureOwner.current = ownerId
     let recordingId: string | undefined
-    const isCurrent = () => recorderRef.current === recorder
+    const isCurrent = () =>
+      recorderRef.current === recorder &&
+      useLocalRecordingsStore.getState().activeOwnerId === ownerId
     setRecorderState('starting')
     setRecordingDurationMs(0)
     setRecordingError(null)
@@ -193,6 +215,8 @@ export function useRecordingController(autoStart = false) {
       }
       if (!isCurrent()) return
 
+      await requireRecordingOwner(ownerId)
+      if (!isCurrent()) return
       requestPersistentStorage()
       recordingId = crypto.randomUUID()
       const createdAt = Date.now()
@@ -200,6 +224,7 @@ export function useRecordingController(autoStart = false) {
       const filename = `${t('record:recordingPrefix')} ${t('shared:utils.formatDateTimeStatic', { value: createdAt })}.ogg`
       useLocalRecordingsStore.getState().upsertRecording({
         id: recordingId,
+        ownerId,
         storage: 'opfs',
         createdAt,
         updatedAt: createdAt,
@@ -216,11 +241,12 @@ export function useRecordingController(autoStart = false) {
       })
       await recorder.start(
         recordingId,
+        ownerId,
         filename,
         selectedAudioInputId || undefined
       )
     } catch (error) {
-      if (recordingId) void recoverFailedRecording(recordingId)
+      if (recordingId) void recoverFailedRecording(recordingId, ownerId)
       if (isCurrent()) {
         setRecordingError(
           error instanceof DOMException && error.name === 'QuotaExceededError'
@@ -228,15 +254,20 @@ export function useRecordingController(autoStart = false) {
             : error instanceof DOMException &&
                 error.name === 'NotSupportedError'
               ? 'record:errors.unsupportedRecording'
-              : 'record:errors.recordingFailed'
+              : error instanceof DOMException && error.name === 'AbortError'
+                ? 'record:errors.recordingAccountChanged'
+                : 'record:errors.recordingFailed'
         )
       }
     } finally {
       startingRef.current = false
-      if (isCurrent() && recorder.getState() !== 'recording')
+      if (
+        recorderRef.current === recorder &&
+        recorder.getState() !== 'recording'
+      )
         setRecorderState('idle')
     }
-  }, [appConfig, selectedAudioInputId, t])
+  }, [appConfig, ownerId, selectedAudioInputId, t])
 
   const active = recorderState === 'recording' || recorderState === 'paused'
   useEffect(() => {
@@ -292,13 +323,13 @@ export function useRecordingController(autoStart = false) {
 
   const autoStarted = useRef(false)
   useEffect(() => {
-    if (!autoStart || autoStarted.current) return
+    if (!autoStart || !ownerId || autoStarted.current) return
     const timer = window.setTimeout(() => {
       autoStarted.current = true
       void startRecording()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [autoStart, startRecording])
+  }, [autoStart, ownerId, startRecording])
 
   const maxDuration = appConfig?.audio_recording?.max_duration_seconds ?? 0
   useEffect(() => {

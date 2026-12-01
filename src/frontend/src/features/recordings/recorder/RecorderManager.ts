@@ -84,6 +84,7 @@ type Callbacks = {
 
 type Session = {
   id: string
+  ownerId: string
   filename: string
   output: Output
   source: MediaStreamAudioTrackSource
@@ -245,7 +246,12 @@ export class RecorderManager {
   }
 
   /** Resolve after the first page containing audio has been flushed to OPFS. */
-  async start(id: string, filename: string, deviceId?: string) {
+  async start(
+    id: string,
+    ownerId: string,
+    filename: string,
+    deviceId?: string
+  ) {
     return this.enqueue(async () => {
       if (this.disposed || this.session)
         throw new Error('Recorder is unavailable')
@@ -295,7 +301,7 @@ export class RecorderManager {
           if (session.flushedAudioSeconds > 0) firstFlush.resolve()
         }, fail)
         stage = 'storage-open'
-        await writer.open(id)
+        await writer.open(id, ownerId)
 
         const source = new MediaStreamAudioTrackSource(
           this.destination.stream.getAudioTracks()[0],
@@ -364,6 +370,7 @@ export class RecorderManager {
         const now = performance.now()
         session = {
           id,
+          ownerId,
           filename,
           output,
           source,
@@ -525,7 +532,7 @@ export class RecorderManager {
     let failure: Error | undefined
     try {
       try {
-        const file = await openRecording(session.id)
+        const file = await openRecording(session.id, session.ownerId)
         result = (await inspectRecording(file, session.filename)).audio
         if (result && result.file.size !== file.size) {
           error ??= new Error('Recording ended with an incomplete Ogg page')
