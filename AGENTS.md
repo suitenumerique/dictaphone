@@ -2,6 +2,14 @@
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 
+## Release baseline and migrations
+
+- Use `main` as the released baseline. Work that has yet to reach `main` is
+  development in progress.
+- Preserve upgrade paths for existing data and behavior on `main`. Skip
+  migrations and compatibility code for intermediate formats or behavior that
+  existed only outside `main`.
+
 ## Code readability and documentation
 
 - Use clear names and straightforward control flow. Simplify code that needs a
