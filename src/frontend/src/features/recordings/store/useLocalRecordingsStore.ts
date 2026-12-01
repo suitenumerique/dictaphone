@@ -76,6 +76,8 @@ const uploadRecording = async (recordingId: string) => {
   const isOpfs = recording.storage === 'opfs'
 
   const upload = async () => {
+    // The upload may have waited for a recording or another tab's recovery.
+    if (areUploadsPaused()) return
     let fileId = isOpfs
       ? readRecordingMetadata(recordingId).finalizationFileId
       : recording.finalizationFileId
@@ -167,16 +169,13 @@ const uploadRecording = async (recordingId: string) => {
     }
     storeState.forgetRecording(recordingId)
     void queryClient.invalidateQueries({ queryKey: [keys.files] })
-    return true
   }
 
   try {
     uploadsInProgress.add(recordingId)
 
     if (isOpfs) {
-      const uploaded = await withRecordingLock(recordingId, upload)
-      if (!uploaded)
-        storeState.updateRecording(recordingId, { status: 'exited' })
+      await withRecordingLock(recordingId, upload, { wait: true })
     } else {
       await upload()
     }

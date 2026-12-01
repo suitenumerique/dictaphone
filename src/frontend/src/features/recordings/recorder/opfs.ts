@@ -45,13 +45,17 @@ export async function* listRecordingIds() {
 }
 
 /**
- * Attempt exclusive access for the duration of an operation. Recovery can skip
- * recordings another tab is still capturing instead of waiting for them to stop.
+ * Hold the recording lock for the duration of the operation. Discovery skips
+ * busy recordings by default. Uploads can wait without leaving the queue.
  */
-export function withRecordingLock<T>(id: string, operation: () => Promise<T>) {
+export function withRecordingLock<T>(
+  id: string,
+  operation: () => Promise<T>,
+  { wait = false } = {}
+) {
   return navigator.locks.request(
     `${RECORDINGS_DIRECTORY}/${id}`,
-    { ifAvailable: true },
+    { ifAvailable: !wait },
     async (lock) => (lock ? operation() : undefined)
   )
 }

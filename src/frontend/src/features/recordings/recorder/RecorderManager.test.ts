@@ -119,6 +119,24 @@ async function startRecorder() {
   return { manager, onFinished }
 }
 
+it('publishes the finished recording before releasing the capture lock', async () => {
+  mocks.finalize.mockResolvedValueOnce(undefined)
+  const { manager, onFinished } = await startRecorder()
+  try {
+    await expect(manager.stop()).resolves.toBe(true)
+    expect(onFinished).toHaveBeenCalledWith(
+      'id',
+      { file, durationMs: 1000 },
+      false
+    )
+    expect(onFinished.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.releaseLock.mock.invocationCallOrder[0]
+    )
+  } finally {
+    await manager.dispose()
+  }
+})
+
 it('allows output cancellation to flush before disposing the worker', async () => {
   mocks.finalize.mockRejectedValueOnce(new Error('Finalization failed'))
   const cancelled = Promise.withResolvers<void>()

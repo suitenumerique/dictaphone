@@ -522,40 +522,44 @@ export class RecorderManager {
       await this.closeAudioGraph()
     }
 
+    let failure: Error | undefined
     try {
-      const file = await openRecording(session.id)
-      result = await inspectRecording(file, session.filename)
-      if (result && result.file.size !== file.size) {
-        error ??= new Error('Recording ended with an incomplete Ogg page')
+      try {
+        const file = await openRecording(session.id)
+        result = await inspectRecording(file, session.filename)
+        if (result && result.file.size !== file.size) {
+          error ??= new Error('Recording ended with an incomplete Ogg page')
+        }
+      } catch (reason) {
+        error ??=
+          reason instanceof Error
+            ? reason
+            : new Error('Recording could not be read')
       }
-    } catch (reason) {
-      error ??=
-        reason instanceof Error
-          ? reason
-          : new Error('Recording could not be read')
+      if (!result) error ??= new Error('No complete audio was found')
+      failure = error ?? session.error
+      if (failure) {
+        console.error('Recording interrupted', { category: failure.name })
+        this.callbacks.onError(failure)
+      }
+      if (result) {
+        console.info('Recording audio saved', {
+          durationDifferenceSeconds: Math.round(
+            session.audioSeconds - result.durationMs / 1000
+          ),
+        })
+      }
+      // Publish before release so an available upload queue can request the
+      // lock before another tab discovers the file.
+      this.callbacks.onFinished(
+        session.id,
+        result,
+        interrupted || Boolean(failure)
+      )
     } finally {
       this.session = undefined
-      // Publishing the result can start an upload that needs the same lock.
       await session.releaseLock()
     }
-    if (!result) error ??= new Error('No complete audio was found')
-    const failure = error ?? session.error
-    if (failure) {
-      console.error('Recording interrupted', { category: failure.name })
-      this.callbacks.onError(failure)
-    }
-    if (result) {
-      console.info('Recording audio saved', {
-        durationDifferenceSeconds: Math.round(
-          session.audioSeconds - result.durationMs / 1000
-        ),
-      })
-    }
-    this.callbacks.onFinished(
-      session.id,
-      result,
-      interrupted || Boolean(failure)
-    )
     this.setState(failure ? 'error' : 'stopped')
     if (wasRecording && !this.disposed) playSound('stop')
     return !failure

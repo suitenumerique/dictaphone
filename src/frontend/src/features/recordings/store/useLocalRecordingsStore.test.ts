@@ -8,7 +8,11 @@ import {
 import {
   createPendingAudioFile,
   markUploadEnded,
+  uploadFile,
 } from '@/features/files/api/createFile'
+import { openRecording, withRecordingLock } from '../recorder/opfs'
+import { readRecordingMetadata } from '../recorder/opfsMetadata'
+import { inspectRecording } from '../recorder/recoverOgg'
 import type { StoredRecording } from '../recorder/types'
 
 const mocks = vi.hoisted(() => {
@@ -54,13 +58,34 @@ vi.mock('@/features/recordings/recorder', () => ({
 vi.mock('@/features/files/api/createFile', () => ({
   createPendingAudioFile: vi.fn(),
   markUploadEnded: vi.fn(),
+  uploadFile: vi.fn(),
 }))
 vi.mock('@/api/queryClient', () => ({
   queryClient: { invalidateQueries: vi.fn() },
 }))
 
-const { discoverLocalRecordings, resumeLocalUploads, useLocalRecordingsStore } =
-  await import('./useLocalRecordingsStore')
+vi.mock('../recorder/opfs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../recorder/opfs')>()),
+  deleteRecordingFile: vi.fn(),
+  openRecording: vi.fn(),
+  withRecordingLock: vi.fn(async (_id, operation) => operation()),
+}))
+vi.mock('../recorder/opfsMetadata', () => ({
+  clearOpfsFinalizationCheckpoints: vi.fn(),
+  deleteRecordingMetadata: vi.fn(),
+  readRecordingMetadata: vi.fn(() => ({})),
+  saveRecordingMetadata: vi.fn(),
+}))
+vi.mock('../recorder/recoverOgg', () => ({
+  forgetInspectedRecording: vi.fn(),
+  inspectRecording: vi.fn(),
+}))
+
+const {
+  discoverLocalRecordings,
+  resumeLocalUploads,
+  useLocalRecordingsStore,
+} = await import('./useLocalRecordingsStore')
 
 const recording: StoredRecording = {
   id: 'local',
@@ -265,4 +290,72 @@ describe('local recording recovery', () => {
       expect(api.markUploadEnded).toHaveBeenCalledWith('server')
     }
   )
+})
+
+const opfsRecording: StoredRecording = {
+  ...recording,
+  id: 'opfs-recording',
+  storage: 'opfs',
+  filename: 'recording.ogg',
+  mimeType: 'audio/ogg',
+  chunkCount: 0,
+}
+const recoveredAudio = {
+  file: new File(['audio'], 'recording.ogg', { type: 'audio/ogg' }),
+  durationMs: 2000,
+}
+
+describe('OPFS lifecycle and upload handoff', () => {
+  it('keeps a clean recording queued while another tab holds the lock', async () => {
+    const release = Promise.withResolvers<void>()
+    vi.mocked(withRecordingLock).mockImplementationOnce(
+      async (_id, operation, options) => {
+        if (!options?.wait) return undefined
+        await release.promise
+        return operation()
+      }
+    )
+    vi.mocked(readRecordingMetadata).mockReturnValueOnce({
+      finalizationFileId: 'other-tab-file',
+    })
+    vi.mocked(openRecording).mockResolvedValueOnce(recoveredAudio.file)
+    vi.mocked(markUploadEnded).mockResolvedValue(
+      {} as Awaited<ReturnType<typeof markUploadEnded>>
+    )
+
+    const store = useLocalRecordingsStore.getState()
+    store.upsertRecording({ ...opfsRecording, status: 'stopped' })
+    await vi.waitFor(() => expect(withRecordingLock).toHaveBeenCalledOnce())
+    expect(getStatus(opfsRecording.id)).toBe('stopped')
+    expect(openRecording).not.toHaveBeenCalled()
+
+    release.resolve()
+    await vi.waitFor(() => expect(getStatus(opfsRecording.id)).toBeUndefined())
+    expect(markUploadEnded).toHaveBeenCalledWith('other-tab-file')
+    expect(createPendingAudioFile).not.toHaveBeenCalled()
+    expect(uploadFile).not.toHaveBeenCalled()
+  })
+
+  it('uploads the file after the lock is released when no checkpoint exists', async () => {
+    const release = Promise.withResolvers<void>()
+    vi.mocked(withRecordingLock).mockImplementationOnce(
+      async (_id, operation, options) => {
+        if (!options?.wait) return undefined
+        await release.promise
+        return operation()
+      }
+    )
+    vi.mocked(openRecording).mockResolvedValueOnce(recoveredAudio.file)
+    vi.mocked(inspectRecording).mockResolvedValueOnce(recoveredAudio)
+
+    useLocalRecordingsStore
+      .getState()
+      .upsertRecording({ ...opfsRecording, status: 'stopped' })
+    expect(createPendingAudioFile).not.toHaveBeenCalled()
+    release.resolve()
+
+    await vi.waitFor(() => expect(getStatus(opfsRecording.id)).toBeUndefined())
+    expect(uploadFile).toHaveBeenCalledOnce()
+    expect(markUploadEnded).toHaveBeenCalledWith('server')
+  })
 })
