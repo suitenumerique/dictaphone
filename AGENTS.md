@@ -2,6 +2,21 @@
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 
+## Code readability and documentation
+
+- Use clear names and straightforward control flow. Simplify code that needs a
+  long explanation, then document the constraints that remain.
+- Add or update docstrings or JSDoc for new or changed APIs with non-obvious
+  contracts. Describe relevant preconditions, return values, side effects,
+  ownership, and failure behavior.
+- Add comments where the reason for the code is hard to infer. In particular,
+  explain ordering and concurrency guarantees, recovery and compatibility
+  constraints, workarounds, and protocol constants. Put each comment next to
+  the code it explains.
+- Review changed code for missing or stale documentation before finishing.
+  Prefer comments that explain why a decision matters over comments that
+  repeat the code.
+
 ## Backend checks
 
 - After editing backend code or tests, run
