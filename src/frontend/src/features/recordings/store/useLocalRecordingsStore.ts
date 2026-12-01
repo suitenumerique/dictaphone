@@ -206,6 +206,12 @@ const uploadRecording = async (recordingId: string) => {
       uploadError: null,
     })
 
+    console.info(
+      fileId
+        ? '[Recording] Resuming upload from saved checkpoint'
+        : '[Recording] Starting audio upload',
+      { recordingId, storage: isOpfs ? 'opfs' : 'indexeddb' }
+    )
     if (!fileId) {
       const pendingFile = await createPendingAudioFile({
         filename: recording.filename,
@@ -261,6 +267,9 @@ const uploadRecording = async (recordingId: string) => {
     }
 
     await requireRecordingOwner(ownerId, controller.signal)
+    console.info('[Recording] Confirming upload with the server', {
+      recordingId,
+    })
     try {
       await markUploadEnded(fileId, requestSignal())
     } catch (error) {
@@ -291,6 +300,9 @@ const uploadRecording = async (recordingId: string) => {
     }
     if (isShared) deleteSharedUploadCheckpoints(recordingId)
     storeState.forgetRecording(recordingId)
+    console.info('[Recording] Upload complete and local audio removed', {
+      recordingId,
+    })
     void queryClient.invalidateQueries({ queryKey: [keys.files] })
   }
 
@@ -315,6 +327,18 @@ const uploadRecording = async (recordingId: string) => {
     const accountChanged =
       controller.signal.aborted ||
       (error instanceof DOMException && error.name === 'AbortError')
+    console.info(
+      accountChanged
+        ? '[Recording] Upload stopped because the account changed'
+        : requeue
+          ? '[Recording] Upload paused by rate limit'
+          : '[Recording] Upload failed',
+      {
+        recordingId,
+        httpStatus: error instanceof ApiError ? error.statusCode : undefined,
+        category: error instanceof Error ? error.name : undefined,
+      }
+    )
     if (
       isShared &&
       controller.signal.aborted &&
@@ -361,6 +385,10 @@ export const createLocalRecordingFile = async (
       throw new Error('No complete audio was found or the recording is in use')
     if (useLocalRecordingsStore.getState().activeOwnerId !== ownerId)
       throw new DOMException('Recording account changed', 'AbortError')
+    console.info('[Recording] Local audio ready for download', {
+      recordingId,
+      original: recording.status === 'damaged',
+    })
     return file
   }
 
@@ -372,6 +400,10 @@ export const createLocalRecordingFile = async (
 
   if (useLocalRecordingsStore.getState().activeOwnerId !== ownerId)
     throw new DOMException('Recording account changed', 'AbortError')
+  console.info('[Recording] Local audio ready for download', {
+    recordingId,
+    storage: 'indexeddb',
+  })
   return new File(chunks, recording.filename, {
     type: recording.mimeType || 'audio/webm',
   })
@@ -463,6 +495,7 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
           }
           if (isShared) deleteSharedUploadCheckpoints(recordingId)
           get().forgetRecording(recordingId)
+          console.info('[Recording] Local audio discarded', { recordingId })
           return true
         }
         if (recording.storage === 'opfs' || hasRecordingLocks()) {
@@ -513,6 +546,7 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
           return
         }
         if (!recording.ownerId) sharedUploadRequests.set(recordingId, ownerId)
+        console.info('[Recording] Upload retry queued', { recordingId })
         get().updateRecording(recordingId, {
           status: 'stopped',
           uploadError: null,
@@ -703,7 +737,12 @@ async function recoverOpfsRecording(id: string, ownerId: string) {
     source: 'web_recording',
     language: saved.language ?? current?.language ?? 'fr',
   })
-  if (audio) console.info('Interrupted Ogg recording recovered')
+  console.info(
+    audio
+      ? '[Recording] Interrupted audio recovered'
+      : '[Recording] Damaged audio kept for original download',
+    { recordingId: id }
+  )
   return true
 }
 

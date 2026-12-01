@@ -197,7 +197,7 @@ export class RecorderManager {
     this.inputMutedSince = track.muted ? performance.now() : undefined
     track.onmute = () => {
       this.inputMutedSince = performance.now()
-      console.warn('Recording microphone muted')
+      console.warn('[Recording] Microphone muted')
     }
     track.onunmute = () => {
       this.inputMutedSince = undefined
@@ -236,7 +236,7 @@ export class RecorderManager {
     if (context && context.state !== 'closed') {
       await context
         .close()
-        .catch(() => console.warn('Recording audio context could not close'))
+        .catch(() => console.warn('[Recording] Audio context could not close'))
     }
   }
 
@@ -247,7 +247,9 @@ export class RecorderManager {
     }
     const session = this.session
     if (!session) return
-    console.warn('Recording microphone disconnected')
+    console.warn('[Recording] Microphone disconnected', {
+      recordingId: session.id,
+    })
     void this.switchInput().catch(() =>
       this.fail(session, new Error('Microphone disconnected'))
     )
@@ -274,6 +276,9 @@ export class RecorderManager {
       if (this.disposed || this.session)
         throw new Error('Recorder is unavailable')
       this.setState('starting')
+      console.info('[Recording] Opening microphone and local storage', {
+        recordingId: id,
+      })
       const firstFlush = Promise.withResolvers<void>()
       // Errors can arrive while setup is still opening the worker or the audio source.
       void firstFlush.promise.catch(() => undefined)
@@ -428,11 +433,14 @@ export class RecorderManager {
           () => this.checkProgress(session!),
           MONITOR_INTERVAL_MS
         )
-        console.info('Recording started with Ogg Opus')
+        console.info('[Recording] Ogg Opus capture started', {
+          recordingId: id,
+        })
         playSound('start')
         this.setState('recording')
       } catch (error) {
-        console.error('Ogg recorder initialization failed', {
+        console.error('[Recording] Ogg recorder initialization failed', {
+          recordingId: id,
           stage,
           category: error instanceof Error ? error.name : 'Error',
         })
@@ -464,7 +472,8 @@ export class RecorderManager {
         now - Math.max(this.inputMutedSince, session.resumedAt) >
           STALL_TIMEOUT_MS)
     ) {
-      console.warn('Recording capture stalled', {
+      console.warn('[Recording] Capture stalled', {
+        recordingId: session.id,
         encodingIdleSeconds: Math.round(encodingIdleMs / 1000),
         persistenceLagSeconds: Math.round(
           session.audioSeconds - session.flushedAudioSeconds
@@ -492,6 +501,9 @@ export class RecorderManager {
     await this.enqueue(async () => {
       if (!this.session || this.state !== 'recording') return
       this.session.source.pause()
+      console.info('[Recording] Capture paused', {
+        recordingId: this.session.id,
+      })
       playSound('stop')
       this.setState('paused')
     })
@@ -506,6 +518,9 @@ export class RecorderManager {
       this.session.lastEncodedProgress = this.session.resumedAt
       playSound('start')
       this.session.source.resume()
+      console.info('[Recording] Capture resumed', {
+        recordingId: this.session.id,
+      })
       this.setState('recording')
     })
   }
@@ -524,6 +539,11 @@ export class RecorderManager {
       !this.disposed &&
       (this.state === 'recording' || this.state === 'paused')
     if (!isCurrent()) return
+    const operation = {
+      recordingId: session.id,
+      fallback: deviceId === undefined,
+    }
+    console.info('[Recording] Acquiring replacement microphone', operation)
     let stream: MediaStream
     try {
       stream = await this.inputs.acquireStream(deviceId)
@@ -538,7 +558,11 @@ export class RecorderManager {
         this.connectInput(stream, deviceId)
         return true
       }))
-    if (!connected) stream.getTracks().forEach((track) => track.stop())
+    if (connected) {
+      console.info('[Recording] Microphone switched', operation)
+    } else {
+      stream.getTracks().forEach((track) => track.stop())
+    }
   }
 
   async stop() {
@@ -555,7 +579,7 @@ export class RecorderManager {
         'Recording cancellation timed out'
       )
     } catch {
-      console.warn('Recording output could not be cancelled cleanly')
+      console.warn('[Recording] Output could not be cancelled cleanly')
     }
   }
 
@@ -567,6 +591,10 @@ export class RecorderManager {
     const wasRecording = this.state === 'recording'
     this.setState('stopping')
     clearInterval(session.monitor)
+    console.info('[Recording] Saving audio locally', {
+      recordingId: session.id,
+      interrupted,
+    })
     let error = session.error
     let result: RecordingResult = null
     try {
@@ -606,11 +634,18 @@ export class RecorderManager {
       if (!result) error ??= new Error('No complete audio was found')
       failure = error ?? session.error
       if (failure) {
-        console.error('Recording interrupted', { category: failure.name })
+        console.error('[Recording] Capture interrupted', {
+          recordingId: session.id,
+          category: failure.name,
+        })
         this.callbacks.onError(failure)
       }
       if (result) {
-        console.info('Recording audio saved', {
+        console.info('[Recording] Audio saved locally', {
+          recordingId: session.id,
+          durationMs: Math.round(result.durationMs),
+          bytes: result.file.size,
+          interrupted: interrupted || Boolean(failure),
           durationDifferenceSeconds: Math.round(
             session.audioSeconds - result.durationMs / 1000
           ),

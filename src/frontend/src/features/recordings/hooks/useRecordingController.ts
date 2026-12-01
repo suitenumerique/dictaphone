@@ -146,6 +146,8 @@ export function useRecordingController(autoStart = false) {
   useEffect(() => {
     const recorder = recorderRef.current
     if (captureOwner.current && captureOwner.current !== ownerId && recorder) {
+      if (['starting', 'recording', 'paused'].includes(recorder.getState()))
+        console.info('[Recording] Stopping capture because the account changed')
       void recorder.stop()
     }
   }, [ownerId])
@@ -181,6 +183,11 @@ export function useRecordingController(autoStart = false) {
     const isCurrent = () =>
       recorderRef.current === recorder &&
       useLocalRecordingsStore.getState().activeOwnerId === ownerId
+    const reportStartError = (reason: RecordingError) => {
+      console.info('[Recording] Capture start blocked', { reason })
+      setRecordingError(reason)
+    }
+    console.info('[Recording] Checking whether capture can start')
     setRecorderState('starting')
     setRecordingDurationMs(0)
     setRecordingError(null)
@@ -189,7 +196,7 @@ export function useRecordingController(autoStart = false) {
     startedAt.current = null
     try {
       if (!(await supportsOpusRecording())) {
-        if (isCurrent()) setRecordingError('record:errors.unsupportedRecording')
+        if (isCurrent()) reportStartError('record:errors.unsupportedRecording')
         return
       }
       const formats = appConfig.audio_recording
@@ -200,13 +207,13 @@ export function useRecordingController(autoStart = false) {
           !formats.allowed_mimetypes.includes(OGG_MIME_TYPE))
       ) {
         if (isCurrent())
-          setRecordingError('record:errors.recordingFormatDisabled')
+          reportStartError('record:errors.recordingFormatDisabled')
         return
       }
       const capacity = await estimateRecordingCapacity(0)
       if (!isCurrent()) return
       if (capacity?.level === 'stop') {
-        setRecordingError('record:errors.insufficientRecordingStorage')
+        reportStartError('record:errors.insufficientRecordingStorage')
         return
       }
       if (capacity?.level === 'warn')
@@ -218,13 +225,16 @@ export function useRecordingController(autoStart = false) {
       const permission = await inputs.getPermissionState()
       if (!isCurrent()) return
       if (permission === 'denied') {
-        setRecordingError('record:errors.microphonePermissionDenied')
+        reportStartError('record:errors.microphonePermissionDenied')
         return
       }
-      if (permission === 'prompt' && !(await inputs.requestPermission())) {
-        if (isCurrent())
-          setRecordingError('record:errors.microphonePermissionRequired')
-        return
+      if (permission === 'prompt') {
+        console.info('[Recording] Requesting microphone permission')
+        if (!(await inputs.requestPermission())) {
+          if (isCurrent())
+            reportStartError('record:errors.microphonePermissionRequired')
+          return
+        }
       }
       if (!isCurrent()) return
 
@@ -232,7 +242,7 @@ export function useRecordingController(autoStart = false) {
         await requireRecordingOwner(ownerId)
       } catch (error) {
         if (recorderRef.current === recorder) {
-          setRecordingError(
+          reportStartError(
             error instanceof DOMException && error.name === 'AbortError'
               ? 'record:errors.recordingAccountChanged'
               : 'record:errors.recordingAccountVerificationFailed'
@@ -311,6 +321,9 @@ export function useRecordingController(autoStart = false) {
         const capacity = await estimateRecordingCapacity(bytesPerSecond)
         if (cancelled || !capacity) return
         if (capacity.level === 'stop') {
+          console.info('[Recording] Stopping capture because storage is low', {
+            estimatedMinutesRemaining: capacity.minutes,
+          })
           setRecordingWarning(null)
           if ((await recorder.stop()) && recorderRef.current === recorder)
             setRecordingWarning({
@@ -369,6 +382,9 @@ export function useRecordingController(autoStart = false) {
     )
       return
     splitInFlight.current = true
+    console.info('[Recording] Splitting capture at the duration limit', {
+      maxDurationSeconds: maxDuration,
+    })
     void (async () => {
       if ((await recorder.stop()) && recorderRef.current === recorder)
         await startRecording()
@@ -413,8 +429,10 @@ export function useRecordingController(autoStart = false) {
           setSelectedAudioInputId(id)
         }
       } catch {
-        if (recorderRef.current === recorder)
+        if (recorderRef.current === recorder) {
+          console.info('[Recording] Microphone switch failed')
           setRecordingError('record:errors.microphoneSwitchFailed')
+        }
       }
     },
   }
