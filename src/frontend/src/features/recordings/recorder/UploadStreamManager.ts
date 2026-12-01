@@ -101,21 +101,16 @@ export class UploadStreamManager {
     const controller = new AbortController()
     this.uploadControllers.set(options.recordingId, controller)
 
-    if (options.signal) {
-      options.signal.addEventListener('abort', () => controller.abort(), {
-        once: true,
-      })
-    }
-
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, controller.signal])
+      : controller.signal
     try {
-      return await this.performStreamingUpload(options, controller.signal)
+      return await this.performStreamingUpload(options, signal)
     } catch (error) {
-      const aborted =
-        error instanceof DOMException && error.name === 'AbortError'
-      if (aborted || controller.signal.aborted) {
+      signal.throwIfAborted()
+      if (error instanceof DOMException && error.name === 'AbortError')
         throw error
-      }
-      return this.performBlobFallbackUpload(options, controller.signal)
+      return this.performBlobFallbackUpload(options, signal)
     }
   }
 

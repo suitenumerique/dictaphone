@@ -7,10 +7,15 @@ import { shouldRefetchMainAiJobs } from '@/features/ai-jobs/utils/getMainAiJobs.
 
 const REFRESH_AI_JOBS_INTERVAL_MS = 10_000
 
-export const getFile = async (fileId: string): Promise<ApiFileItem | null> => {
+export const getFile = async (
+  fileId: string,
+  signal?: AbortSignal
+): Promise<ApiFileItem | null> => {
   try {
     return await fetchApi<ApiFileItem>(`/files/${fileId}/`, {
       method: 'GET',
+      cache: 'no-store',
+      signal,
     })
   } catch (e) {
     if (e instanceof ApiError && e.statusCode === 404) {

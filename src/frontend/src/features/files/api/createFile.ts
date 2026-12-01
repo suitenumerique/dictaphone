@@ -4,52 +4,75 @@ import { TranscriptionLanguage } from '@/features/settings/settingsStore'
 import { queryClient } from '@/api/queryClient'
 import { uploadLimitQueryKey } from './uploadLimit'
 
+const UPLOAD_IDLE_TIMEOUT_MS = 60_000
+
 /**
- * Upload a file, using XHR so we can report on progress through a handler.
- *
- * @param url The URL to PUT the file to.
- * @param acl Acl to use when uploading the file.
- * @param file The file to upload.
- * @param progressHandler A handler that receives progress updates as a single integer `0 <= x <= 100`.
+ * PUT an audio file with progress updates. Abort on cancellation or after a
+ * minute without transfer progress, including while awaiting the PUT response.
  */
 export const uploadFile = (
   url: string,
   acl: string | null,
   file: File,
-  progressHandler: (progress: number) => void
+  progressHandler: (progress: number) => void,
+  signal?: AbortSignal
 ) =>
-  new Promise((resolve, reject) => {
+  new Promise<void>((resolve, reject) => {
+    signal?.throwIfAborted()
     const xhr = new XMLHttpRequest()
     xhr.open('PUT', url)
-    if (acl !== null) {
-      xhr.setRequestHeader('X-amz-acl', acl)
-    }
+    if (acl !== null) xhr.setRequestHeader('X-amz-acl', acl)
     xhr.setRequestHeader('Content-Type', file.type)
 
-    xhr.addEventListener('error', reject)
-    xhr.addEventListener('abort', reject)
-
-    xhr.addEventListener('readystatechange', () => {
-      if (xhr.readyState === 4) {
-        if (xhr.status === 200) {
-          // Make sure to always set the progress to 100% when the upload is done.
-          // Because 'progress' event listener is not called when the file size is 0.
-          progressHandler(100)
-          return resolve(true)
-        }
-        reject(new Error(`Failed to perform the upload on ${url}.`))
-      }
-    })
-
-    xhr.upload.addEventListener('progress', (progressEvent) => {
-      if (progressEvent.lengthComputable) {
-        progressHandler(
-          Math.floor((progressEvent.loaded / progressEvent.total) * 100)
+    let timeout: ReturnType<typeof setTimeout>
+    let abortReason: unknown
+    const cancel = () => {
+      abortReason = signal?.reason
+      xhr.abort()
+    }
+    const finish = (error?: unknown) => {
+      clearTimeout(timeout)
+      signal?.removeEventListener('abort', cancel)
+      if (error) reject(error)
+      else resolve()
+    }
+    const resetTimeout = () => {
+      clearTimeout(timeout)
+      timeout = setTimeout(() => {
+        abortReason = new DOMException(
+          'Upload stopped making progress',
+          'TimeoutError'
         )
-      }
-    })
+        xhr.abort()
+      }, UPLOAD_IDLE_TIMEOUT_MS)
+    }
 
-    xhr.send(file)
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        finish(new Error(`Upload failed with HTTP ${xhr.status}`))
+        return
+      }
+      finish()
+      progressHandler(100)
+    }
+    xhr.onerror = () => finish(new Error('Audio upload failed'))
+    xhr.onabort = () =>
+      finish(
+        abortReason ?? new DOMException('Audio upload aborted', 'AbortError')
+      )
+    xhr.upload.onprogress = ({ loaded, total, lengthComputable }) => {
+      resetTimeout()
+      if (lengthComputable && total > 0)
+        progressHandler(Math.floor((loaded / total) * 100))
+    }
+
+    signal?.addEventListener('abort', cancel, { once: true })
+    resetTimeout()
+    try {
+      xhr.send(file)
+    } catch (error) {
+      finish(error)
+    }
   })
 
 export const createPendingAudioFile = async ({
@@ -58,15 +81,18 @@ export const createPendingAudioFile = async ({
   createdAt,
   source,
   language,
+  signal,
 }: {
   filename: string
   durationSeconds: number
   createdAt: string
   source: 'web_recording' | 'web_file_upload'
   language: TranscriptionLanguage
+  signal?: AbortSignal
 }) => {
   const pendingFile = await fetchApi<ApiFileItem>(`/files/`, {
     method: 'POST',
+    signal,
     body: JSON.stringify({
       created_at: createdAt,
       filename,
@@ -89,9 +115,10 @@ export const createPendingAudioFile = async ({
   return pendingFile
 }
 
-export const markUploadEnded = async (fileId: string) => {
+export const markUploadEnded = async (fileId: string, signal?: AbortSignal) => {
   const file = await fetchApi<ApiFileItem>(`/files/${fileId}/upload-ended/`, {
     method: 'POST',
+    signal,
     rateLimitScope: 'upload',
   })
   void queryClient.invalidateQueries({ queryKey: uploadLimitQueryKey })
