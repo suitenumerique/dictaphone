@@ -418,11 +418,12 @@ let legacyDiscovery: Promise<void> | undefined
 function discoverLegacyRecordings() {
   legacyDiscovery ??= (async () => {
     const store = useLocalRecordingsStore.getState()
-    for (const {
-      recordingId,
-      timestamp,
-      mimeType,
-    } of await chunkStore.listRecordings()) {
+    const beforeScan = Object.values(store.recordingsById)
+    const recordings = await chunkStore.listRecordings()
+    const idsWithChunks = new Set(
+      recordings.map(({ recordingId }) => recordingId)
+    )
+    for (const { recordingId, timestamp, mimeType } of recordings) {
       const current = store.getRecordingById(recordingId)
       if (current && hasLocalAudio(current)) continue
       const type = mimeType || current?.mimeType || 'audio/webm'
@@ -446,6 +447,19 @@ function discoverLegacyRecordings() {
         source: 'web_recording',
         language: current?.language ?? 'fr',
       })
+    }
+
+    // Only prune after IndexedDB confirms the chunks are absent. A stale
+    // chunk count can coexist with saved audio, and checkpoints may be retried.
+    for (const recording of beforeScan) {
+      if (
+        recording.storage !== 'opfs' &&
+        !recording.finalizationFileId &&
+        !idsWithChunks.has(recording.id) &&
+        store.getRecordingById(recording.id) === recording
+      ) {
+        store.forgetRecording(recording.id)
+      }
     }
   })().catch(() => {
     console.warn('Legacy recording discovery failed')

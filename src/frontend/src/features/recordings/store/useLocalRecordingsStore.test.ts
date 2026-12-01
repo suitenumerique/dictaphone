@@ -131,13 +131,26 @@ describe('local recording recovery', () => {
       createdAt: 123,
       filename: '',
     })
+    const store = useLocalRecordingsStore.getState()
+    store.upsertRecording({ ...recording, id: 'empty', chunkCount: 0 })
+    store.upsertRecording({ ...recording, id: 'missing-chunks' })
+    store.upsertRecording({
+      ...recording,
+      id: 'checkpoint',
+      chunkCount: 0,
+      finalizationFileId: 'server-file',
+    })
     mocks.list.mockResolvedValueOnce([
       { recordingId: 'stale', timestamp: 456, mimeType: 'audio/ogg' },
       { recordingId: 'orphan', timestamp: 789, mimeType: 'audio/webm' },
     ])
     discoverLocalRecordings()
     await vi.waitFor(() => {
-      const store = useLocalRecordingsStore.getState()
+      expect(store.getRecordingById('empty')).toBeNull()
+      expect(store.getRecordingById('missing-chunks')).toBeNull()
+      expect(store.getRecordingById('checkpoint')?.finalizationFileId).toBe(
+        'server-file'
+      )
       expect(store.getRecordingById('stale')).toMatchObject({
         createdAt: 123,
         filename: 'Recording-stale.ogg',
