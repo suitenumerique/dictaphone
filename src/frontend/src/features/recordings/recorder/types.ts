@@ -16,6 +16,7 @@ export type StoredRecordingStatus =
   | 'uploading'
   | 'exited'
   | 'upload_failed'
+  | 'damaged'
 
 export type StoredRecording = {
   id: string

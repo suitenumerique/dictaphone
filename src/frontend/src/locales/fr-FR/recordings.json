@@ -41,6 +41,7 @@
     "blockNewRecordingAlert": "Un enregistrement précédent n'a pas été transféré et est encore stocké localement. Veuillez le transférer ou le supprimer avant de démarrer un nouvel enregistrement."
   },
   "localQueue": {
+    "damaged": "Cet enregistrement n’a pas pu être réparé.",
     "actionError": "Impossible d’accéder à cet enregistrement. Il est peut-être utilisé dans un autre onglet. Réessayez.",
     "title": "Enregistrements locaux en attente de transfert",
     "description": "Ces enregistrements sont encore stockés dans ce navigateur.",
@@ -53,6 +54,7 @@
     "uploadFailed": "Le transfert a échoué.",
     "confirmDiscard": "Supprimer cet enregistrement local ? (attention action définitive !)",
     "actions": {
+      "downloadOriginal": "Télécharger le fichier original",
       "upload": "Transférer",
       "retry": "Réessayer",
       "retryAriaLabel": "Réessayer le transfert de cet enregistrement",

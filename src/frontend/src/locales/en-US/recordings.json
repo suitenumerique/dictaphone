@@ -41,6 +41,7 @@
     "blockNewRecordingAlert": "A recording hasn't been transferred and is still stored locally. Please transfer it or delete it before starting a new recording."
   },
   "localQueue": {
+    "damaged": "This recording could not be repaired.",
     "actionError": "Could not access this recording. It may be in use in another tab. Try again.",
     "title": "Local recordings waiting for upload",
     "description": "These recordings are still stored in this browser.",
@@ -53,6 +54,7 @@
     "uploadFailed": "Upload failed.",
     "confirmDiscard": "Discard this local recording? (it will be lost forever)",
     "actions": {
+      "downloadOriginal": "Download original file",
       "upload": "Upload",
       "retry": "Retry",
       "retryAriaLabel": "Retry uploading this recording",

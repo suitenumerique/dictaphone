@@ -37,9 +37,11 @@ const chunkStore = new IndexedDbChunkStore()
 const uploadManager = new UploadStreamManager(chunkStore)
 
 export const hasLocalAudio = (recording: StoredRecording) =>
-  (recording.storage === 'opfs'
+  recording.status !== 'damaged' &&
+  ((recording.storage === 'opfs'
     ? recording.totalBytes > 0
-    : recording.chunkCount > 0) || Boolean(recording.finalizationFileId)
+    : recording.chunkCount > 0) ||
+    Boolean(recording.finalizationFileId))
 
 const uploadsInProgress = new Set<string>()
 
@@ -213,19 +215,18 @@ export const createLocalRecordingFile = async (
   }
 
   if (recording.storage === 'opfs') {
-    const recovered = await withRecordingLock(
-      recordingId,
-      async () =>
-        (
-          await inspectRecording(
-            await openRecording(recordingId),
-            recording.filename
-          )
-        ).audio
-    )
-    if (!recovered)
+    const file = await withRecordingLock(recordingId, async () => {
+      const original = await openRecording(recordingId)
+      if (recording.status === 'damaged') {
+        return new File([original], recording.filename, {
+          type: OGG_MIME_TYPE,
+        })
+      }
+      return (await inspectRecording(original, recording.filename)).audio?.file
+    })
+    if (!file)
       throw new Error('No complete audio was found or the recording is in use')
-    return recovered.file
+    return file
   }
 
   const chunks: Blob[] = []
@@ -475,11 +476,7 @@ function discoverLegacyRecordings() {
   return legacyDiscovery
 }
 
-// Once closed, a recording ID is never written again. Skip files that were
-// inspected successfully but could not be decoded. Read errors still retry.
-const unrecoverableOpfsFiles = new Set<string>()
-
-/** Inspect and clean up a closed OPFS recording while holding its lock. */
+/** Inspect a closed file under its lock, retaining a row for damaged audio. */
 async function recoverOpfsRecording(id: string) {
   const store = useLocalRecordingsStore.getState()
   const current = store.getRecordingById(id)
@@ -500,10 +497,6 @@ async function recoverOpfsRecording(id: string) {
     deleteRecordingMetadata(id)
     return false
   }
-  if (!audio) {
-    unrecoverableOpfsFiles.add(id)
-    return false
-  }
 
   store.upsertRecording({
     id,
@@ -512,17 +505,17 @@ async function recoverOpfsRecording(id: string) {
     updatedAt: file.lastModified,
     filename,
     mimeType: OGG_MIME_TYPE,
-    status: 'exited',
+    status: audio ? 'exited' : 'damaged',
     chunkCount: 0,
-    totalBytes: audio.file.size,
-    durationMs: audio.durationMs,
+    totalBytes: audio?.file.size ?? file.size,
+    durationMs: audio?.durationMs ?? 0,
     uploadProgress: saved.finalizationFileId ? 100 : 0,
     uploadError: null,
     finalizationFileId: saved.finalizationFileId,
     source: 'web_recording',
     language: saved.language ?? current?.language ?? 'fr',
   })
-  console.info('Interrupted Ogg recording recovered')
+  if (audio) console.info('Interrupted Ogg recording recovered')
   return true
 }
 
@@ -562,18 +555,16 @@ export async function discoverLocalRecordings() {
 
 async function discoverOpfsRecordings() {
   const store = useLocalRecordingsStore.getState()
-  const known = store
-    .getAllRecordings()
-    .filter(
-      (recording) =>
-        recording.storage === 'opfs' &&
-        (recording.status === 'exited' || recording.status === 'upload_failed')
-    )
+  const known = Object.values(store.recordingsById).filter(
+    (recording) =>
+      recording.storage === 'opfs' &&
+      ['exited', 'upload_failed', 'damaged'].includes(recording.status)
+  )
   const ids = new Set<string>()
   try {
     for await (const id of listRecordingIds()) {
       ids.add(id)
-      if (store.getRecordingById(id) || unrecoverableOpfsFiles.has(id)) continue
+      if (store.getRecordingById(id)) continue
       try {
         // Files are visible while being written. Only inspect a file after
         // claiming its recording lock, which also prevents upload or discard.
@@ -590,9 +581,6 @@ async function discoverOpfsRecordings() {
       console.warn('OPFS recording discovery failed')
       return
     }
-  }
-  for (const id of unrecoverableOpfsFiles) {
-    if (!ids.has(id)) unrecoverableOpfsFiles.delete(id)
   }
   // Another tab may have uploaded or discarded these rows. Only forget a row
   // if it still matches the snapshot taken before the scan.

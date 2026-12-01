@@ -91,6 +91,7 @@ vi.mock('../recorder/recoverOgg', () => ({
 }))
 
 const {
+  createLocalRecordingFile,
   discoverLocalRecordings,
   recoverFailedRecording,
   resumeLocalUploads,
@@ -426,7 +427,7 @@ describe('OPFS lifecycle and upload handoff', () => {
     expect(deleteRecordingFile).not.toHaveBeenCalled()
   })
 
-  it('keeps damaged audio on disk without rescanning it on the next discovery pass', async () => {
+  it('shows damaged audio for raw download or discard without retrying upload', async () => {
     vi.stubGlobal('navigator', {
       storage: { getDirectory: vi.fn() },
       locks: { request: vi.fn() },
@@ -445,8 +446,14 @@ describe('OPFS lifecycle and upload handoff', () => {
     await discoverLocalRecordings()
     expect(listRecordingIds).toHaveBeenCalledOnce()
     expect(openRecording).toHaveBeenCalledTimes(1)
-    expect(deleteRecordingFile).not.toHaveBeenCalled()
-    expect(deleteRecordingMetadata).not.toHaveBeenCalled()
+    expect(getStatus(damagedId)).toBe('damaged')
+    await useLocalRecordingsStore.getState().requestUpload(damagedId)
+    expect(createPendingAudioFile).not.toHaveBeenCalled()
+    vi.mocked(openRecording).mockResolvedValueOnce(recoveredAudio.file)
+    const original = await createLocalRecordingFile(damagedId)
+    expect(await original.text()).toBe('audio')
+    await useLocalRecordingsStore.getState().removeRecording(damagedId)
+    expect(deleteRecordingFile).toHaveBeenCalledWith(damagedId)
   })
 
   it('preserves a file after a storage read error and lets discovery retry', async () => {

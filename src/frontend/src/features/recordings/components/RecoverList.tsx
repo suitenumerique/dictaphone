@@ -63,11 +63,12 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
       Object.values(recordingsById)
         .filter(
           (recording) =>
-            (recording.status === 'stopped' ||
+            recording.status === 'damaged' ||
+            ((recording.status === 'stopped' ||
               recording.status === 'uploading' ||
               recording.status === 'exited' ||
               recording.status === 'upload_failed') &&
-            hasLocalAudio(recording)
+              hasLocalAudio(recording))
         )
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [recordingsById]
@@ -87,22 +88,26 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
       )}
       <div className="recordings-recovery-alert__list" role="list">
         {queuedRecordings.map((recording, recordingIdx) => {
+          const isDamaged = recording.status === 'damaged'
           const isUploading = recording.status === 'uploading'
           const isPaused = uploadsPaused && recording.status === 'stopped'
           const isPendingUpload =
             isUploading || (recording.status === 'stopped' && !isPaused)
           const isFailed =
+            isDamaged ||
             isPaused ||
             recording.status === 'upload_failed' ||
             recording.status === 'exited'
 
-          const tooltipLabel = isPaused
-            ? t('upload:rateLimit.paused')
-            : recording.status === 'upload_failed'
-              ? t('recordings:localQueue.tooltip.failedToUpload')
-              : recording.status === 'exited'
-                ? t('recordings:localQueue.tooltip.interrupted')
-                : 'Unknown error'
+          const tooltipLabel = isDamaged
+            ? t('recordings:localQueue.damaged')
+            : isPaused
+              ? t('upload:rateLimit.paused')
+              : recording.status === 'upload_failed'
+                ? t('recordings:localQueue.tooltip.failedToUpload')
+                : recording.status === 'exited'
+                  ? t('recordings:localQueue.tooltip.interrupted')
+                  : 'Unknown error'
 
           return (
             <Fragment key={recording.id}>
@@ -156,16 +161,21 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
                     {isPaused && recording.finalizationFileId && (
                       <p>{t('upload:rateLimit.finalizing')}</p>
                     )}
+                    {isDamaged && <p>{t('recordings:localQueue.damaged')}</p>}
                     <div className="recordings-recovery-alert__item-meta">
-                      <span>
-                        {t('shared:utils.duration', {
-                          duration: intervalToDuration({
-                            start: 0,
-                            end: Math.max(recording.durationMs, 1000),
-                          }),
-                        })}
-                      </span>
-                      <span>•</span>
+                      {!isDamaged && (
+                        <>
+                          <span>
+                            {t('shared:utils.duration', {
+                              duration: intervalToDuration({
+                                start: 0,
+                                end: Math.max(recording.durationMs, 1000),
+                              }),
+                            })}
+                          </span>
+                          <span>•</span>
+                        </>
+                      )}
                       <span>
                         {t('shared:utils.formatDateTime', {
                           value: recording.createdAt,
@@ -177,23 +187,25 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
                 <div className="recordings-recovery-alert__actions">
                   {isFailed && (
                     <>
-                      <Button
-                        size="small"
-                        variant="tertiary"
-                        color="neutral"
-                        disabled={isUploading || uploadsPaused}
-                        aria-label={t(
-                          'recordings:localQueue.actions.retryAriaLabel'
-                        )}
-                        onClick={() =>
-                          useLocalRecordingsStore
-                            .getState()
-                            .requestUpload(recording.id)
-                        }
-                        icon={<Retry size="small" />}
-                      >
-                        {t('recordings:localQueue.actions.retry')}
-                      </Button>
+                      {!isDamaged && (
+                        <Button
+                          size="small"
+                          variant="tertiary"
+                          color="neutral"
+                          disabled={isUploading || uploadsPaused}
+                          aria-label={t(
+                            'recordings:localQueue.actions.retryAriaLabel'
+                          )}
+                          onClick={() =>
+                            useLocalRecordingsStore
+                              .getState()
+                              .requestUpload(recording.id)
+                          }
+                          icon={<Retry size="small" />}
+                        >
+                          {t('recordings:localQueue.actions.retry')}
+                        </Button>
+                      )}
                       <DropdownMenu
                         isOpen={openDropdownId === recording.id}
                         onOpenChange={(open) =>
@@ -201,7 +213,11 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
                         }
                         options={[
                           {
-                            label: t('recordings:localQueue.actions.download'),
+                            label: t(
+                              isDamaged
+                                ? 'recordings:localQueue.actions.downloadOriginal'
+                                : 'recordings:localQueue.actions.download'
+                            ),
                             icon: <Download size="small" />,
                             callback: () => {
                               setOpenDropdownId(null)
