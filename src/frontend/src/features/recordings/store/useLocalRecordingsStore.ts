@@ -60,8 +60,16 @@ const uploadsInProgress = new Map<string, AbortController>()
 // A manual retry of shared audio authorizes only the current account and tab.
 const sharedUploadRequests = new Map<string, string>()
 const sharedCheckpointsInMemory = new Map<string, Map<string, string | null>>()
+// An explicit null masks a rejected checkpoint that could not be cleared on disk.
+const opfsCheckpointsInMemory = new Map<string, string | null>()
 const API_TIMEOUT_MS = 60_000
 const LEGACY_TRANSFER_TIMEOUT_MS = 20 * 60_000
+const hasRecordingLocks = () => typeof navigator.locks?.request === 'function'
+
+function getOpfsCheckpoint(recordingId: string, diskCheckpoint?: string) {
+  const override = opfsCheckpointsInMemory.get(recordingId)
+  return override === undefined ? diskCheckpoint : (override ?? undefined)
+}
 
 // Only legacy metadata goes through Zustand persistence. Updating an OPFS row
 // must not overwrite legacy metadata that another tab may have changed.
@@ -138,13 +146,15 @@ const uploadRecording = async (recordingId: string) => {
     }
     storeState.updateRecording(recordingId, { finalizationFileId: fileId })
     if (isOpfs) {
-      try {
+      if (
         saveRecordingMetadata(recordingId, {
           ...recording,
           finalizationFileId: fileId,
         })
-      } catch {
-        console.warn('Recording upload checkpoint could not be persisted')
+      ) {
+        opfsCheckpointsInMemory.delete(recordingId)
+      } else {
+        opfsCheckpointsInMemory.set(recordingId, fileId ?? null)
       }
     }
   }
@@ -153,9 +163,13 @@ const uploadRecording = async (recordingId: string) => {
     // The upload may have waited for a recording or another tab's recovery.
     if (areUploadsPaused()) return
     await requireRecordingOwner(ownerId, controller.signal)
-    const savedCheckpoint =
-      (isOpfs && readRecordingMetadata(recordingId).finalizationFileId) ||
-      recording.finalizationFileId
+    const savedCheckpoint = isOpfs
+      ? getOpfsCheckpoint(
+          recordingId,
+          readRecordingMetadata(recordingId).finalizationFileId ??
+            recording.finalizationFileId
+        )
+      : recording.finalizationFileId
     let fileId = savedCheckpoint
     if (isShared) {
       const cached = sharedCheckpointsInMemory.get(recordingId)?.get(ownerId)
@@ -283,10 +297,7 @@ const uploadRecording = async (recordingId: string) => {
   try {
     uploadsInProgress.set(recordingId, controller)
 
-    if (
-      isOpfs ||
-      (isShared && typeof navigator.locks?.request === 'function')
-    ) {
+    if (isOpfs || hasRecordingLocks()) {
       await withRecordingLock(recordingId, upload, {
         wait: true,
         signal: controller.signal,
@@ -324,7 +335,8 @@ const uploadRecording = async (recordingId: string) => {
 
 /**
  * Open a downloadable file from OPFS or assemble a legacy IndexedDB recording.
- * OPFS recovery reads a closed file while holding the same lock used by capture.
+ * Coordinate with capture, upload, and discard using the recording lock.
+ * IndexedDB reads one snapshot even when Web Locks are unavailable.
  */
 export const createLocalRecordingFile = async (
   recordingId: string
@@ -352,10 +364,11 @@ export const createLocalRecordingFile = async (
     return file
   }
 
-  const chunks: Blob[] = []
-  for await (const chunk of chunkStore.getChunkStream(recordingId)) {
-    chunks.push(chunk)
-  }
+  const readChunks = () => chunkStore.readRecordingChunks(recordingId)
+  const chunks = hasRecordingLocks()
+    ? await withRecordingLock(recordingId, readChunks)
+    : await readChunks()
+  if (!chunks) throw new Error('Recording is in use')
 
   if (useLocalRecordingsStore.getState().activeOwnerId !== ownerId)
     throw new DOMException('Recording account changed', 'AbortError')
@@ -452,10 +465,7 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
           get().forgetRecording(recordingId)
           return true
         }
-        if (
-          recording.storage === 'opfs' ||
-          (isShared && typeof navigator.locks?.request === 'function')
-        ) {
+        if (recording.storage === 'opfs' || hasRecordingLocks()) {
           const removed = await withRecordingLock(recordingId, remove)
           if (!removed) throw new Error('Recording is in use')
         } else {
@@ -468,6 +478,7 @@ export const useLocalRecordingsStore = create<LocalRecordingsState>()(
           if (!recording) return state
           sharedUploadRequests.delete(recordingId)
           sharedCheckpointsInMemory.delete(recordingId)
+          opfsCheckpointsInMemory.delete(recordingId)
           if (recording.storage === 'opfs')
             forgetInspectedRecording(recordingId)
           const next = { ...state.recordingsById }
@@ -641,10 +652,13 @@ function discoverLegacyRecordings() {
         store.forgetRecording(recording.id)
       }
     }
-  })().catch(() => {
-    console.warn('Legacy recording discovery failed')
-    legacyDiscovery = undefined
-  })
+  })()
+    .catch(() => {
+      console.warn('Legacy recording discovery failed')
+    })
+    .finally(() => {
+      legacyDiscovery = undefined
+    })
   return legacyDiscovery
 }
 
@@ -663,6 +677,7 @@ async function recoverOpfsRecording(id: string, ownerId: string) {
   }
 
   const filename = saved.filename ?? current?.filename ?? `Recording-${id}.ogg`
+  const finalizationFileId = getOpfsCheckpoint(id, saved.finalizationFileId)
   const { audio, empty } = await inspectRecording(file, filename)
   if (empty) {
     await deleteRecordingFile(id, ownerId)
@@ -682,9 +697,9 @@ async function recoverOpfsRecording(id: string, ownerId: string) {
     chunkCount: 0,
     totalBytes: audio?.file.size ?? file.size,
     durationMs: audio?.durationMs ?? 0,
-    uploadProgress: saved.finalizationFileId ? 100 : 0,
+    uploadProgress: finalizationFileId ? 100 : 0,
     uploadError: null,
-    finalizationFileId: saved.finalizationFileId,
+    finalizationFileId,
     source: 'web_recording',
     language: saved.language ?? current?.language ?? 'fr',
   })

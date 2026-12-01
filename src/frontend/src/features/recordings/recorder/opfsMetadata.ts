@@ -35,6 +35,7 @@ export function readRecordingMetadata(id: string): Partial<Metadata> {
   }
 }
 
+/** Return whether the metadata, including a cleared checkpoint, reached disk. */
 export function saveRecordingMetadata(id: string, metadata: Metadata) {
   const { createdAt, filename, language, finalizationFileId } = metadata
   try {
@@ -47,10 +48,10 @@ export function saveRecordingMetadata(id: string, metadata: Metadata) {
         finalizationFileId,
       })
     )
-  } catch (error) {
-    // Metadata is optional for audio recovery. A failed upload checkpoint must surface.
-    if (finalizationFileId) throw error
+    return true
+  } catch {
     console.warn('Recording metadata could not be saved')
+    return false
   }
 }
 

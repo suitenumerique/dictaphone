@@ -22,6 +22,7 @@ import {
   Warning,
 } from '@gouvfr-lasuite/ui-components/icons'
 import { CircularProgress } from '@/features/ui/components/circular-progress/CircularProgress'
+import type { StoredRecording } from '@/features/recordings/recorder/types'
 
 const downloadFile = (file: File) => {
   const objectUrl = URL.createObjectURL(file)
@@ -45,7 +46,10 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
   const recordingsById = useLocalRecordingsStore(
     (state) => state.recordingsById
   )
-  const [actionError, setActionError] = useState(false)
+  const [actionError, setActionError] = useState<{
+    ownerId: string
+    recording: StoredRecording
+  } | null>(null)
   useEffect(() => {
     if (!ownerId) return
     const refresh = () => {
@@ -78,8 +82,22 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
     [recordingsById, ownerId]
   )
 
-  if (!ownerId || (queuedRecordings.length === 0 && !actionError)) {
+  const showActionError =
+    actionError?.ownerId === ownerId &&
+    queuedRecordings.includes(actionError.recording)
+  if (actionError && !showActionError) setActionError(null)
+
+  if (!ownerId || queuedRecordings.length === 0) {
     return null
+  }
+
+  const reportActionError = (recording: StoredRecording) => {
+    const store = useLocalRecordingsStore.getState()
+    if (
+      store.activeOwnerId === ownerId &&
+      store.getRecordingById(recording.id) === recording
+    )
+      setActionError({ ownerId, recording })
   }
 
   return (
@@ -87,7 +105,7 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
       className="recordings-recovery-alert"
       aria-label={t('recordings:localQueue.title')}
     >
-      {actionError && (
+      {showActionError && (
         <p role="alert">{t('recordings:localQueue.actionError')}</p>
       )}
       <div className="recordings-recovery-alert__list" role="list">
@@ -227,10 +245,10 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
                             icon: <Download size="small" />,
                             callback: () => {
                               setOpenDropdownId(null)
-                              setActionError(false)
+                              setActionError(null)
                               void createLocalRecordingFile(recording.id)
                                 .then(downloadFile)
-                                .catch(() => setActionError(true))
+                                .catch(() => reportActionError(recording))
                             },
                           },
                           {
@@ -244,11 +262,11 @@ export function RecoverList({ addEndSeparator }: { addEndSeparator: boolean }) {
                                 return
                               }
                               setOpenDropdownId(null)
-                              setActionError(false)
+                              setActionError(null)
                               void useLocalRecordingsStore
                                 .getState()
                                 .removeRecording(recording.id)
-                                .catch(() => setActionError(true))
+                                .catch(() => reportActionError(recording))
                             },
                           },
                         ]}

@@ -83,6 +83,24 @@ export class IndexedDbChunkStore {
     return (await this.getFirstChunkAtOrAfter(recordingId, 0)) !== null
   }
 
+  /** Read an ordered snapshot before a concurrent discard can remove chunks. */
+  public async readRecordingChunks(recordingId: string) {
+    const db = await this.openDatabase()
+    const chunks = await db.getAllFromIndex(
+      CHUNKS_STORE,
+      BY_RECORDING_SEQUENCE_INDEX,
+      this.getRecordingSequenceRange(recordingId)
+    )
+    // As with the streaming reader, use the first chunk for each sequence.
+    return chunks
+      .filter(
+        (chunk, index) =>
+          index === 0 ||
+          chunk.sequenceNumber !== chunks[index - 1].sequenceNumber
+      )
+      .map((chunk) => chunk.blob)
+  }
+
   public async *getChunkStream(recordingId: string) {
     // Do not keep one transaction open across `yield`.
     // IndexedDB auto-commits transactions once control returns to the event loop,
