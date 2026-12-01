@@ -17,6 +17,15 @@ import {
   terminateAnalyticsSession,
 } from '@/features/analytics/hooks/useAnalytics'
 
+let userSessionGeneration = 0
+
+/** Invalidate cached and pending owner verification when a tab signals logout. */
+export function invalidateUserSession() {
+  userSessionGeneration++
+  useLocalRecordingsStore.getState().setActiveOwner(null)
+  void queryClient.cancelQueries({ queryKey: [keys.user] })
+}
+
 type TUserInfo = {
   refetch: () => void
   isLoading: boolean
@@ -58,17 +67,27 @@ export const useUser = (
   const queryKey = [keys.user, options]
   const query = useQuery({
     queryKey,
-    queryFn: () => fetchUser(options),
+    queryFn: async () => {
+      const generation = userSessionGeneration
+      return { generation, user: await fetchUser(options) }
+    },
     staleTime: Infinity,
     refetchOnWindowFocus: 'always',
     enabled: !isConfigLoading,
   })
 
   const previousUserId = useRef<string | false | undefined>(undefined)
+  const user = query.data?.user
 
   useEffect(() => {
-    if (query.status !== 'success' || query.isFetching) return
-    const currentUserId = query.data === false ? false : query.data.id
+    // A result can reach the cache before React runs this effect.
+    if (
+      query.status !== 'success' ||
+      query.isFetching ||
+      query.data.generation !== userSessionGeneration
+    )
+      return
+    const currentUserId = query.data.user === false ? false : query.data.user.id
     if (
       previousUserId.current !== undefined &&
       previousUserId.current !== currentUserId
@@ -87,8 +106,10 @@ export const useUser = (
 
   const { mutate: updateUserMutation } = useMutation({
     mutationFn: updateUserPreferences,
-    onSuccess: (data) => {
-      queryClient.setQueryData(queryKey, data)
+    onMutate: () => userSessionGeneration,
+    onSuccess: (data, _variables, generation) => {
+      if (generation === userSessionGeneration)
+        queryClient.setQueryData(queryKey, { generation, user: data })
     },
   })
 
@@ -96,9 +117,9 @@ export const useUser = (
     (
       newData: Partial<Pick<ApiUser, 'language' | 'flag_show_mobile_app_popup'>>
     ) => {
-      if (!query.data) return
-
-      const currentUser = query.data as ApiUser
+      if (!query.data?.user || query.data.generation !== userSessionGeneration)
+        return
+      const currentUser = query.data.user
       updateUserMutation({
         user: {
           id: currentUser.id,
@@ -111,16 +132,16 @@ export const useUser = (
   )
 
   useEffect(() => {
-    if (query?.data) {
-      startAnalyticsSession(query.data)
+    if (user) {
+      startAnalyticsSession(user)
       // initializeSupportSession(query.data)
     }
-  }, [query.data])
+  }, [user])
 
   const logout = useCallback(() => {
     // terminateSupportSession()
     terminateAnalyticsSession()
-    useLocalRecordingsStore.getState().setActiveOwner(null)
+    invalidateUserSession()
     try {
       localStorage.setItem(LOCAL_RECORDING_ACCOUNT_KEY, '')
     } catch {
@@ -129,7 +150,7 @@ export const useUser = (
     window.location.href = logoutUrl()
   }, [])
 
-  const isLoggedIn = query.status === 'success' && query.data !== false
+  const isLoggedIn = query.status === 'success' && user !== false
 
   return useMemo<TUserInfo>(
     () =>
@@ -138,13 +159,13 @@ export const useUser = (
         ...(isLoggedIn
           ? {
               isLoggedIn: true,
-              user: query.data as ApiUser,
+              user: user as ApiUser,
               updateUser,
             }
           : { isLoggedIn: false, updateUser: undefined, user: undefined }),
         isLoading: query.isLoading,
         logout,
       }) as TUserInfo,
-    [query.refetch, query.data, query.isLoading, isLoggedIn, logout, updateUser]
+    [query.refetch, user, query.isLoading, isLoggedIn, logout, updateUser]
   )
 }
