@@ -69,6 +69,7 @@
   },
   "errors": {
     "recordingAccountChanged": "Le compte connecté a changé. Recommencez avec le compte approprié.",
+    "recordingAccountVerificationFailed": "Impossible de vérifier le compte connecté. Réessayez.",
     "unsupportedRecording": "Ce navigateur ne peut pas enregistrer de l’audio Ogg Opus dans le stockage local. Essayez une version récente de Chrome, Edge ou Firefox sur ordinateur, ou utilisez l’application mobile.",
     "recordingFormatDisabled": "Ce serveur n’accepte pas les fichiers audio Ogg. Contactez votre administrateur.",
     "insufficientRecordingStorage": "L’espace de stockage du navigateur est insuffisant pour démarrer l’enregistrement.",

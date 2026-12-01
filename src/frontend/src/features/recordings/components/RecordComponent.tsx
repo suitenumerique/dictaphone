@@ -37,6 +37,7 @@ export default function RecordComponent() {
     recordingWarning,
     isPaused,
     canPauseOrStop,
+    canStart,
     startRecording,
     pauseRecording,
     resumeRecording,
@@ -86,7 +87,9 @@ export default function RecordComponent() {
       ? t('record:status.requestingPermission')
       : isStopping
         ? t('record:status.savingRecording')
-        : t('record:status.readyToRecord')
+        : recorderState === 'error'
+          ? t('record:errors.stopRecordingFailed')
+          : t('record:status.readyToRecord')
 
   useEffect(() => {
     const releaseWakeLock = async () => {
@@ -212,7 +215,7 @@ export default function RecordComponent() {
             <Button
               className="record-component__button"
               onClick={() => void startRecording()}
-              disabled={isStarting || isStopping}
+              disabled={!canStart || isStarting || isStopping}
               variant="secondary"
               color="error"
               icon={

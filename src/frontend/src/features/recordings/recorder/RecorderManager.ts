@@ -73,6 +73,7 @@ const playSound = (name: 'start' | 'stop') => {
 
 type RecordingResult = Awaited<ReturnType<typeof inspectRecording>>['audio']
 type Callbacks = {
+  onInputChange: (deviceId: string) => void
   onStateChange: (state: RecorderLifecycleState) => void
   onFinished: (
     id: string,
@@ -93,9 +94,9 @@ type Session = {
   lastFlush: number
   bytes: number
   audioSeconds: number
+  lastEncodedProgress: number
   flushedAudioSeconds: number
   resumedAt: number
-  audioSecondsAtResume: number
   monitor?: ReturnType<typeof setInterval>
   error?: Error
 }
@@ -116,6 +117,8 @@ export class RecorderManager {
   private sourceNode?: MediaStreamAudioSourceNode
   private inputStream?: MediaStream
   private inputMutedSince?: number
+  private onStartingInputEnded?: () => void
+  private switchRequest = 0
 
   constructor(
     private readonly inputs: AudioInputManager,
@@ -145,7 +148,7 @@ export class RecorderManager {
     this.callbacks.onStateChange(state)
   }
 
-  private enqueue<T>(operation: () => Promise<T>) {
+  private enqueue<T>(operation: () => T | Promise<T>) {
     const run = this.operationQueue.then(operation)
     // A failed operation still leaves the queue available for cleanup or retry.
     this.operationQueue = run.then(
@@ -155,7 +158,7 @@ export class RecorderManager {
     return run
   }
 
-  private async connectInput(stream: MediaStream) {
+  private connectInput(stream: MediaStream, requestedDeviceId?: string) {
     if (
       this.disposed ||
       !this.audioContext ||
@@ -170,6 +173,13 @@ export class RecorderManager {
     if (!track || track.readyState === 'ended') {
       stream.getTracks().forEach((track) => track.stop())
       throw new Error('Microphone is unavailable')
+    }
+    const device = track.getSettings().deviceId
+    if (requestedDeviceId !== undefined && device !== requestedDeviceId) {
+      stream.getTracks().forEach((inputTrack) => inputTrack.stop())
+      throw new Error(
+        'The acquired microphone does not match the requested device'
+      )
     }
 
     let source: MediaStreamAudioSourceNode
@@ -193,8 +203,12 @@ export class RecorderManager {
       this.inputMutedSince = undefined
     }
     track.onended = this.handleInputEnded
-    const device = track.getSettings().deviceId
-    if (device) await this.inputs.selectDevice(device)
+    if (device) {
+      this.callbacks.onInputChange(device)
+      // Refresh device labels without holding up recorder lifecycle operations.
+      void this.inputs.selectDevice(device).catch(() => undefined)
+    }
+    return track
   }
 
   private disconnectInput() {
@@ -227,6 +241,10 @@ export class RecorderManager {
   }
 
   private handleInputEnded = () => {
+    if (this.onStartingInputEnded) {
+      this.onStartingInputEnded()
+      return
+    }
     const session = this.session
     if (!session) return
     console.warn('Recording microphone disconnected')
@@ -259,6 +277,8 @@ export class RecorderManager {
       const firstFlush = Promise.withResolvers<void>()
       // Errors can arrive while setup is still opening the worker or the audio source.
       void firstFlush.promise.catch(() => undefined)
+      this.onStartingInputEnded = () =>
+        firstFlush.reject(new Error('Microphone disconnected during startup'))
       let stage = 'audio-graph'
       let releaseLock: (() => Promise<void>) | undefined
       let writer: OpfsWriter | undefined
@@ -275,7 +295,14 @@ export class RecorderManager {
           STALL_TIMEOUT_MS,
           'Audio context did not start'
         )
-        await this.connectInput(await this.inputs.acquireStream(deviceId))
+        const inputTrack = this.connectInput(
+          await this.inputs.acquireStream(deviceId),
+          deviceId
+        )
+        const ensureInputIsLive = () => {
+          if (inputTrack.readyState === 'ended')
+            throw new Error('Microphone disconnected during startup')
+        }
 
         stage = 'storage-lock'
         releaseLock = await acquireRecordingLock(id)
@@ -302,6 +329,7 @@ export class RecorderManager {
         }, fail)
         stage = 'storage-open'
         await writer.open(id, ownerId)
+        ensureInputIsLive()
 
         const source = new MediaStreamAudioTrackSource(
           this.destination.stream.getAudioTracks()[0],
@@ -335,8 +363,11 @@ export class RecorderManager {
               },
             },
             onEncodedPacket: (packet) => {
-              if (session)
-                session.audioSeconds = packet.timestamp + packet.duration
+              const end = packet.timestamp + packet.duration
+              if (session && end > session.audioSeconds) {
+                session.audioSeconds = end
+                session.lastEncodedProgress = performance.now()
+              }
             },
           }
         )
@@ -379,17 +410,18 @@ export class RecorderManager {
           bytes: 0,
           lastFlush: now,
           audioSeconds: 0,
+          lastEncodedProgress: now,
           flushedAudioSeconds: 0,
           resumedAt: now,
-          audioSecondsAtResume: 0,
         }
         this.session = session
         stage = 'first-flush'
         await withTimeout(
-          output.start().then(() => firstFlush.promise),
+          Promise.all([output.start(), firstFlush.promise]),
           STALL_TIMEOUT_MS,
           'Audio did not reach local storage'
         )
+        ensureInputIsLive()
         if (this.disposed || session.error)
           throw session.error ?? new Error('Recorder is unavailable')
         session.monitor = setInterval(
@@ -412,6 +444,8 @@ export class RecorderManager {
         await releaseLock?.()
         this.setState('idle')
         throw error
+      } finally {
+        this.onStartingInputEnded = undefined
       }
     })
   }
@@ -420,16 +454,18 @@ export class RecorderManager {
   private checkProgress(session: Session) {
     if (this.state !== 'recording') return
     const now = performance.now()
-    const elapsed = now - session.resumedAt
-    const encoded = (session.audioSeconds - session.audioSecondsAtResume) * 1000
+    // ScriptProcessor timestamps count delivered buffers. Dropped input can
+    // leave the timeline behind wall time even while encoding and flushes progress.
+    const encodingIdleMs = now - session.lastEncodedProgress
     if (
       now - session.lastFlush > STALL_TIMEOUT_MS ||
-      elapsed - encoded > STALL_TIMEOUT_MS ||
+      encodingIdleMs > STALL_TIMEOUT_MS ||
       (this.inputMutedSince !== undefined &&
-        now - this.inputMutedSince > STALL_TIMEOUT_MS)
+        now - Math.max(this.inputMutedSince, session.resumedAt) >
+          STALL_TIMEOUT_MS)
     ) {
       console.warn('Recording capture stalled', {
-        encodingLagSeconds: Math.round((elapsed - encoded) / 1000),
+        encodingIdleSeconds: Math.round(encodingIdleMs / 1000),
         persistenceLagSeconds: Math.round(
           session.audioSeconds - session.flushedAudioSeconds
         ),
@@ -467,18 +503,42 @@ export class RecorderManager {
       // Start a new watchdog window so time spent paused does not count as lag.
       this.session.resumedAt = performance.now()
       this.session.lastFlush = this.session.resumedAt
-      this.session.audioSecondsAtResume = this.session.audioSeconds
+      this.session.lastEncodedProgress = this.session.resumedAt
       playSound('start')
       this.session.source.resume()
       this.setState('recording')
     })
   }
 
+  /**
+   * Keep the current input connected until its replacement is ready and verified.
+   * A newer switch or the end of the session invalidates pending acquisitions.
+   */
   async switchInput(deviceId?: string) {
-    await this.enqueue(async () => {
-      if (!this.session || this.disposed) return
-      await this.connectInput(await this.inputs.acquireStream(deviceId))
-    })
+    const session = this.session
+    if (!session || this.disposed) return
+    const request = ++this.switchRequest
+    const isCurrent = () =>
+      session === this.session &&
+      request === this.switchRequest &&
+      !this.disposed &&
+      (this.state === 'recording' || this.state === 'paused')
+    if (!isCurrent()) return
+    let stream: MediaStream
+    try {
+      stream = await this.inputs.acquireStream(deviceId)
+    } catch (error) {
+      if (isCurrent()) throw error
+      return
+    }
+    const connected =
+      isCurrent() &&
+      (await this.enqueue(() => {
+        if (!isCurrent()) return false
+        this.connectInput(stream, deviceId)
+        return true
+      }))
+    if (!connected) stream.getTracks().forEach((track) => track.stop())
   }
 
   async stop() {
@@ -521,8 +581,8 @@ export class RecorderManager {
         reason instanceof Error
           ? reason
           : new Error('Recording finalization failed')
-      // Cancellation can still close and flush the target. Terminate the
-      // worker only after this bounded attempt to release the output.
+      // If finalization is in flight, Mediabunny cancellation waits for its
+      // target close. Otherwise cancellation closes the target itself.
       await this.cancelOutput(session.output)
     } finally {
       session.writer.dispose()

@@ -69,6 +69,7 @@
   },
   "errors": {
     "recordingAccountChanged": "The signed-in account changed. Start again with the correct account.",
+    "recordingAccountVerificationFailed": "Could not verify the signed-in account. Try again.",
     "unsupportedRecording": "This browser cannot record Ogg Opus audio to local storage. Try an up-to-date Chrome, Edge, or Firefox on desktop, or use the mobile app.",
     "recordingFormatDisabled": "Ogg audio uploads are disabled on this server. Contact your administrator.",
     "insufficientRecordingStorage": "There is too little browser storage to start recording.",

@@ -28,9 +28,14 @@ type RecordingError =
   | 'record:errors.microphoneSwitchFailed'
   | 'record:errors.recordingFailed'
   | 'record:errors.recordingAccountChanged'
+  | 'record:errors.recordingAccountVerificationFailed'
   | 'record:errors.recordingFormatDisabled'
   | 'record:errors.recordingInterrupted'
   | 'record:errors.unsupportedRecording'
+
+type StorageWarning =
+  | { key: 'record:alerts.recordingStorageWarning'; count: number }
+  | { key: 'record:alerts.recordingStorageStopped'; count?: never }
 
 /**
  * Connects the recording UI to the recorder lifecycle and the local upload queue.
@@ -57,11 +62,13 @@ export function useRecordingController(autoStart = false) {
   const [recordingError, setRecordingError] = useState<RecordingError | null>(
     null
   )
-  const [recordingWarning, setRecordingWarning] = useState<string | null>(null)
+  const [recordingWarning, setRecordingWarning] =
+    useState<StorageWarning | null>(null)
 
   useEffect(() => {
     const inputs = new AudioInputManager()
     const recorder = new RecorderManager(inputs, {
+      onInputChange: setSelectedAudioInputId,
       onStateChange: (nextState) => {
         if (recorderRef.current !== recorder) return
         const now = performance.now()
@@ -113,6 +120,12 @@ export function useRecordingController(autoStart = false) {
     inputsRef.current = inputs
     const unsubscribe = inputs.subscribe((devices) => {
       setAudioInputs(devices)
+      if (
+        ['starting', 'recording', 'paused', 'stopping'].includes(
+          recorder.getState()
+        )
+      )
+        return
       setSelectedAudioInputId((id) =>
         devices.some((device) => device.deviceId === id)
           ? id
@@ -155,6 +168,7 @@ export function useRecordingController(autoStart = false) {
     if (
       !recorder ||
       !inputs ||
+      !appConfig ||
       !ownerId ||
       startingRef.current ||
       !['idle', 'stopped', 'error'].includes(recorder.getState())
@@ -178,7 +192,7 @@ export function useRecordingController(autoStart = false) {
         if (isCurrent()) setRecordingError('record:errors.unsupportedRecording')
         return
       }
-      const formats = appConfig?.audio_recording
+      const formats = appConfig.audio_recording
       if (
         (formats?.allowed_extensions &&
           !formats.allowed_extensions.includes('.ogg')) ||
@@ -196,11 +210,10 @@ export function useRecordingController(autoStart = false) {
         return
       }
       if (capacity?.level === 'warn')
-        setRecordingWarning(
-          t('record:alerts.recordingStorageWarning', {
-            count: capacity.minutes,
-          })
-        )
+        setRecordingWarning({
+          key: 'record:alerts.recordingStorageWarning',
+          count: capacity.minutes,
+        })
 
       const permission = await inputs.getPermissionState()
       if (!isCurrent()) return
@@ -215,7 +228,18 @@ export function useRecordingController(autoStart = false) {
       }
       if (!isCurrent()) return
 
-      await requireRecordingOwner(ownerId)
+      try {
+        await requireRecordingOwner(ownerId)
+      } catch (error) {
+        if (recorderRef.current === recorder) {
+          setRecordingError(
+            error instanceof DOMException && error.name === 'AbortError'
+              ? 'record:errors.recordingAccountChanged'
+              : 'record:errors.recordingAccountVerificationFailed'
+          )
+        }
+        return
+      }
       if (!isCurrent()) return
       requestPersistentStorage()
       recordingId = crypto.randomUUID()
@@ -254,9 +278,7 @@ export function useRecordingController(autoStart = false) {
             : error instanceof DOMException &&
                 error.name === 'NotSupportedError'
               ? 'record:errors.unsupportedRecording'
-              : error instanceof DOMException && error.name === 'AbortError'
-                ? 'record:errors.recordingAccountChanged'
-                : 'record:errors.recordingFailed'
+              : 'record:errors.recordingFailed'
         )
       }
     } finally {
@@ -289,14 +311,18 @@ export function useRecordingController(autoStart = false) {
         const capacity = await estimateRecordingCapacity(bytesPerSecond)
         if (cancelled || !capacity) return
         if (capacity.level === 'stop') {
-          setRecordingWarning(t('record:alerts.recordingStorageStopped'))
-          await recorder.stop()
+          setRecordingWarning(null)
+          if ((await recorder.stop()) && recorderRef.current === recorder)
+            setRecordingWarning({
+              key: 'record:alerts.recordingStorageStopped',
+            })
         } else {
           setRecordingWarning(
             capacity.level === 'warn'
-              ? t('record:alerts.recordingStorageWarning', {
+              ? {
+                  key: 'record:alerts.recordingStorageWarning',
                   count: capacity.minutes,
-                })
+                }
               : null
           )
         }
@@ -319,17 +345,17 @@ export function useRecordingController(autoStart = false) {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [active, recorderState, t])
+  }, [active, recorderState])
 
   const autoStarted = useRef(false)
   useEffect(() => {
-    if (!autoStart || !ownerId || autoStarted.current) return
+    if (!autoStart || !ownerId || !appConfig || autoStarted.current) return
     const timer = window.setTimeout(() => {
       autoStarted.current = true
       void startRecording()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [autoStart, ownerId, startRecording])
+  }, [appConfig, autoStart, ownerId, startRecording])
 
   const maxDuration = appConfig?.audio_recording?.max_duration_seconds ?? 0
   useEffect(() => {
@@ -358,7 +384,10 @@ export function useRecordingController(autoStart = false) {
     recordingDurationMs,
     analyserNode,
     recordingError: recordingError ? t(recordingError) : null,
-    recordingWarning,
+    recordingWarning: recordingWarning
+      ? t(recordingWarning.key, { count: recordingWarning.count })
+      : null,
+    canStart: Boolean(appConfig),
     canPauseOrStop: active,
     isPaused: recorderState === 'paused',
     startRecording,
@@ -372,12 +401,20 @@ export function useRecordingController(autoStart = false) {
       return (await recorderRef.current?.stop()) ?? false
     },
     switchAudioInput: async (id: string) => {
+      const recorder = recorderRef.current
+      const inputs = inputsRef.current
+      if (!recorder || !inputs) return
       try {
-        await inputsRef.current?.selectDevice(id)
-        await recorderRef.current?.switchInput(id)
-        setSelectedAudioInputId(id)
+        const state = recorder.getState()
+        if (state === 'recording' || state === 'paused') {
+          await recorder.switchInput(id)
+        } else if (['idle', 'stopped', 'error'].includes(state)) {
+          // With no connected track, this is a preference for the next start.
+          setSelectedAudioInputId(id)
+        }
       } catch {
-        setRecordingError('record:errors.microphoneSwitchFailed')
+        if (recorderRef.current === recorder)
+          setRecordingError('record:errors.microphoneSwitchFailed')
       }
     },
   }

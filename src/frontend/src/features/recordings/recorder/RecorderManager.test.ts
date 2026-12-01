@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { AudioInputManager } from './AudioInputManager'
+import { AudioInputManager } from './AudioInputManager'
 import { RecorderManager } from './RecorderManager'
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   releaseLock: vi.fn(),
   disposeWriter: vi.fn(),
   closeSource: vi.fn(),
+  openWriter: vi.fn(),
+  encode: ((_seconds: number) => {}) as (seconds: number) => void,
   flush: (() => {}) as () => void,
   writePage: (() => {}) as () => void,
 }))
@@ -16,7 +18,21 @@ vi.mock('mediabunny', () => ({
   Quality: class {},
   MediaStreamAudioTrackSource: class {
     close = mocks.closeSource
+    pause() {}
+    resume() {}
     errorPromise = new Promise(() => {})
+    constructor(
+      _track: MediaStreamTrack,
+      options: {
+        onEncodedPacket: (packet: {
+          timestamp: number
+          duration: number
+        }) => void
+      }
+    ) {
+      mocks.encode = (seconds) =>
+        options.onEncodedPacket({ timestamp: seconds, duration: 0.02 })
+    }
   },
   OggOutputFormat: class {
     constructor({
@@ -48,7 +64,7 @@ vi.mock('mediabunny', () => ({
 vi.mock('./OpfsWriter', () => ({
   OpfsWriter: class {
     dispose = mocks.disposeWriter
-    async open() {}
+    open = mocks.openWriter
 
     constructor(onFlush: (bytes: number) => void) {
       mocks.flush = () => onFlush(30)
@@ -97,29 +113,49 @@ beforeEach(() => {
   )
 })
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
-async function startRecorder() {
+function microphone(deviceId: string) {
   const track = {
     readyState: 'live',
     muted: false,
     stop: vi.fn(),
-    getSettings: () => ({}),
+    getSettings: () => ({ deviceId }),
+    onended: null as (() => void) | null,
+    onmute: null as (() => void) | null,
   }
+  const stream = {
+    getTracks: () => [track],
+    getAudioTracks: () => [track],
+  } as unknown as MediaStream
+  return { track, stream }
+}
+
+function createRecorder() {
+  const { track, stream } = microphone('original')
   const inputs = {
-    acquireStream: async () => ({
-      getTracks: () => [track],
-      getAudioTracks: () => [track],
-    }),
-  } as unknown as AudioInputManager
+    acquireStream: vi.fn().mockResolvedValue(stream),
+    selectDevice: vi.fn().mockResolvedValue(undefined),
+  }
+  const onInputChange = vi.fn()
   const onFinished = vi.fn()
-  const manager = new RecorderManager(inputs, {
+  const manager = new RecorderManager(inputs as unknown as AudioInputManager, {
+    onInputChange,
     onStateChange: vi.fn(),
     onFinished,
     onError: vi.fn(),
   })
+  return { manager, onFinished, onInputChange, inputs, track }
+}
+
+async function startRecorder() {
+  const recorder = createRecorder()
+  const { manager } = recorder
   await manager.start('id', 'owner', file.name)
-  return { manager, onFinished }
+  return recorder
 }
 
 it('publishes the finished recording before releasing the capture lock', async () => {
@@ -140,25 +176,142 @@ it('publishes the finished recording before releasing the capture lock', async (
   }
 })
 
-it('allows output cancellation to flush before disposing the worker', async () => {
-  mocks.finalize.mockRejectedValueOnce(new Error('Finalization failed'))
-  const cancelled = Promise.withResolvers<void>()
-  mocks.cancel.mockReturnValueOnce(cancelled.promise)
-  const { manager, onFinished } = await startRecorder()
+it.each([false, true])(
+  'waits for the finalization target to close (earlier failure: %s)',
+  async (failed) => {
+    const closeStarted = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<void>()
+    mocks.finalize.mockImplementationOnce(async () => {
+      try {
+        if (failed) throw new Error('Finalization failed')
+      } finally {
+        closeStarted.resolve()
+        await closed.promise
+      }
+    })
+    const { manager, onFinished } = await startRecorder()
+    try {
+      const stopped = manager.stop()
+      await closeStarted.promise
+      expect(mocks.disposeWriter).not.toHaveBeenCalled()
+      expect(mocks.cancel).not.toHaveBeenCalled()
+      closed.resolve()
+      await expect(stopped).resolves.toBe(!failed)
+      expect(mocks.disposeWriter).toHaveBeenCalledOnce()
+      expect(onFinished).toHaveBeenCalledWith(
+        'id',
+        { file, durationMs: 1000 },
+        failed
+      )
+    } finally {
+      closed.resolve()
+      await manager.dispose()
+    }
+  }
+)
+
+it('rejects a fallback stream for an explicit switch and keeps the original input', async () => {
+  const { manager, inputs, track, onInputChange } = await startRecorder()
+  const fallback = microphone('fallback')
+  inputs.acquireStream.mockResolvedValueOnce(fallback.stream)
   try {
-    const stopped = manager.stop()
-    await vi.waitFor(() => expect(mocks.cancel).toHaveBeenCalledOnce())
-    expect(mocks.disposeWriter).not.toHaveBeenCalled()
-    cancelled.resolve()
-    await expect(stopped).resolves.toBe(false)
-    expect(mocks.disposeWriter).toHaveBeenCalledOnce()
-    expect(onFinished).toHaveBeenCalledWith(
-      'id',
-      { file, durationMs: 1000 },
-      true
+    await expect(manager.switchInput('requested')).rejects.toThrow(
+      'does not match'
     )
+    expect(fallback.track.stop).toHaveBeenCalledOnce()
+    expect(track.stop).not.toHaveBeenCalled()
+    expect(onInputChange.mock.calls).toEqual([['original']])
   } finally {
-    cancelled.resolve()
+    await manager.dispose()
+  }
+})
+
+it('allows automatic acquisition to fall back and requires an exact explicit request', async () => {
+  const fallback = microphone('fallback')
+  const getUserMedia = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Device unavailable'))
+    .mockRejectedValueOnce(new Error('Device unavailable'))
+    .mockResolvedValueOnce(fallback.stream)
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  const inputs = new AudioInputManager()
+  await inputs.selectDevice('requested')
+  await expect(inputs.acquireStream('requested')).rejects.toThrow(
+    'Device unavailable'
+  )
+  expect(getUserMedia).toHaveBeenCalledOnce()
+  await expect(inputs.acquireStream()).resolves.toBe(fallback.stream)
+  expect(getUserMedia).toHaveBeenLastCalledWith({ audio: true })
+})
+
+it('stops while microphone acquisition is pending and releases the late stream', async () => {
+  const { manager, inputs, onInputChange } = await startRecorder()
+  const pending = Promise.withResolvers<MediaStream>()
+  const replacement = microphone('replacement')
+  inputs.acquireStream.mockReturnValueOnce(pending.promise)
+  const switched = manager.switchInput('replacement')
+  await expect(manager.stop()).resolves.toBe(true)
+  pending.resolve(replacement.stream)
+  await switched
+  expect(replacement.track.stop).toHaveBeenCalledOnce()
+  expect(onInputChange.mock.calls).toEqual([['original']])
+  await manager.dispose()
+})
+
+it('fails startup if the input ends while opening storage', async () => {
+  const { manager, track } = createRecorder()
+  const opening = Promise.withResolvers<void>()
+  mocks.openWriter.mockReturnValueOnce(opening.promise)
+  const started = manager.start('id', 'owner', file.name)
+  const failed = expect(started).rejects.toThrow(
+    'Microphone disconnected during startup'
+  )
+  await vi.waitFor(() => expect(mocks.openWriter).toHaveBeenCalledOnce())
+  track.readyState = 'ended'
+  track.onended?.()
+  opening.resolve()
+  await failed
+  expect(mocks.disposeWriter).toHaveBeenCalledOnce()
+  expect(manager.getState()).toBe('idle')
+  await manager.dispose()
+})
+
+it('keeps recording while encoding and flushes progress on a lagging timeline', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
+  const { manager } = await startRecorder()
+  try {
+    for (let second = 0; second < 8; second++) {
+      mocks.encode(second * 0.1)
+      mocks.flush()
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(manager.getState()).toBe('recording')
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(manager.getState()).toBe('error')
+  } finally {
+    await manager.dispose()
+  }
+})
+
+it('starts the muted-input timeout at resume when the input muted during pause', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
+  const { manager, track } = await startRecorder()
+  try {
+    await manager.pause()
+    track.onmute?.()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await manager.resume()
+    for (let second = 0; second < 5; second++) {
+      mocks.encode(second)
+      mocks.flush()
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(manager.getState()).toBe('recording')
+    mocks.encode(5)
+    mocks.flush()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(manager.getState()).toBe('error')
+  } finally {
     await manager.dispose()
   }
 })

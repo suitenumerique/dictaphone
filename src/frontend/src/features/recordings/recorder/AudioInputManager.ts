@@ -121,10 +121,8 @@ export class AudioInputManager {
   }
 
   /**
-   * Acquires an audio input stream from the selected device or the first available device if none is selected.
-   * @param deviceId - Optional ID of the device to acquire the stream from. If not provided, the selected device is used.
-   * @returns A promise that resolves to a MediaStream object representing the acquired audio input stream.
-   * @throws Error if unable to acquire audio input stream and no device is selected.
+   * Acquire an input stream. Explicit device requests require an exact match
+   * and reject if unavailable. Automatic selection may fall back to any input.
    */
   public async acquireStream(deviceId?: string) {
     const selectedId = deviceId ?? (await this.getSelectedDeviceId())
@@ -132,10 +130,8 @@ export class AudioInputManager {
       return await navigator.mediaDevices.getUserMedia({
         audio: selectedId ? { deviceId: { exact: selectedId } } : true,
       })
-    } catch {
-      if (!selectedId) {
-        throw new Error('Unable to acquire audio input stream')
-      }
+    } catch (error) {
+      if (deviceId !== undefined || !selectedId) throw error
       return navigator.mediaDevices.getUserMedia({ audio: true })
     }
   }
