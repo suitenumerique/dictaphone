@@ -514,7 +514,8 @@ export class RecorderManager {
         reason instanceof Error
           ? reason
           : new Error('Recording finalization failed')
-      session.writer.dispose()
+      // Cancellation can still close and flush the target. Terminate the
+      // worker only after this bounded attempt to release the output.
       await this.cancelOutput(session.output)
     } finally {
       session.writer.dispose()
