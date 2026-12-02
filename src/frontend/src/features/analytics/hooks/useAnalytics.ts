@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useLocation } from 'wouter'
 import posthog from 'posthog-js'
 import { ApiUser } from '@/features/auth/api/ApiUser'
+import { captureConsoleErrors } from '../captureConsoleErrors'
 
 export const captureAnalyticsEvent = (
   eventName: string,
@@ -37,9 +38,15 @@ export const useAnalytics = ({ id, host, isDisabled }: useAnalyticsProps) => {
       person_profiles: 'always',
       disable_session_recording: true,
       capture_exceptions: {
-        capture_console_errors: true,
+        capture_unhandled_errors: true,
+        capture_unhandled_rejections: true,
+        capture_console_errors: false,
       },
     })
+    // PostHog flattens console arguments before its before_send hook runs.
+    captureConsoleErrors((error, properties) =>
+      posthog.captureException(error, properties)
+    )
   }, [id, host, isDisabled])
 
   // From PostHog tutorial on PageView tracking in a Single Page Application (SPA) context.

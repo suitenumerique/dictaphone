@@ -447,11 +447,11 @@ export class RecorderManager {
         playSound('start')
         this.setState('recording')
       } catch (error) {
-        console.error('[Recording] Ogg recorder initialization failed', {
-          recordingId: id,
-          stage,
-          category: error instanceof Error ? error.name : 'Error',
-        })
+        console.error(
+          '[Recording] Ogg recorder initialization failed',
+          { recordingId: id, stage },
+          error
+        )
         this.session = undefined
         // Cancel before terminating the worker so the stream can close and flush.
         if (output) await this.cancelOutput(output)
@@ -643,10 +643,11 @@ export class RecorderManager {
       if (!result) error ??= new Error('No complete audio was found')
       failure = error ?? session.error
       if (failure) {
-        console.error('[Recording] Capture interrupted', {
-          recordingId: session.id,
-          category: failure.name,
-        })
+        console.error(
+          '[Recording] Capture interrupted',
+          { recordingId: session.id },
+          failure
+        )
         this.callbacks.onError(failure)
       }
       if (result) {

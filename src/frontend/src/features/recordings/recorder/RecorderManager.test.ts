@@ -188,6 +188,7 @@ it('waits for microphone permission before starting Web Audio', async () => {
 
 it('releases the acquired microphone if the audio context cannot be created', async () => {
   const { manager, track } = createRecorder()
+  const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.stubGlobal(
     'AudioContext',
     class {
@@ -201,9 +202,15 @@ it('releases the acquired microphone if the audio context cannot be created', as
     await expect(manager.start('id', 'owner', file.name)).rejects.toThrow(
       'Audio context unavailable'
     )
+    expect(logError).toHaveBeenCalledWith(
+      '[Recording] Ogg recorder initialization failed',
+      { recordingId: 'id', stage: 'audio-graph' },
+      expect.objectContaining({ message: 'Audio context unavailable' })
+    )
     expect(track.stop).toHaveBeenCalledOnce()
     expect(manager.getState()).toBe('idle')
   } finally {
+    logError.mockRestore()
     await manager.dispose()
   }
 })
@@ -222,6 +229,28 @@ it('publishes the finished recording before releasing the capture lock', async (
       mocks.releaseLock.mock.invocationCallOrder[0]
     )
   } finally {
+    await manager.dispose()
+  }
+})
+
+it('logs the original interruption error with the recording ID', async () => {
+  const { manager } = await startRecorder()
+  const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const error = new DOMException(
+    'Recording storage failed',
+    'QuotaExceededError'
+  )
+  mocks.finalize.mockRejectedValueOnce(error)
+
+  try {
+    await expect(manager.stop()).resolves.toBe(false)
+    expect(logError).toHaveBeenCalledWith(
+      '[Recording] Capture interrupted',
+      { recordingId: 'id' },
+      error
+    )
+  } finally {
+    logError.mockRestore()
     await manager.dispose()
   }
 })
