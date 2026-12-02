@@ -374,7 +374,6 @@ export class RecorderManager {
                     ? 0
                     : sample.timestamp - nextSampleAt
                 if (session && session.flushedAudioSeconds > 0) {
-                  console.log(gap)
                   if (gap > CAPTURE_RECOVERY_GAP_SECONDS) {
                     // Skip the missing input so the encoder can drain its
                     // backlog without first encoding several seconds of silence.
