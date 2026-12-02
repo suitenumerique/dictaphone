@@ -5,6 +5,7 @@ import {
   useResponsive,
 } from '@gouvfr-lasuite/ui-components'
 import { Button } from '@gouvfr-lasuite/ui-components'
+import { useConfig } from '@/api/useConfig'
 import { authUrl } from '@/features/auth/utils/authUrl'
 import { useTranslation } from 'react-i18next'
 import { PropsWithChildren, useCallback, useMemo, useState } from 'react'
@@ -22,6 +23,7 @@ export function BaseLayout({
   pageTitle: string
 }) {
   const { t, i18n } = useTranslation(['home', 'layout'])
+  const { data: config } = useConfig()
   const [selectedLanguage, setSelectedLanguage] = useState<string>(
     i18n.language
   )
@@ -63,11 +65,13 @@ export function BaseLayout({
         </div>
         <div className="base-layout__header__right">
           <div className="base-layout__header__right__shortcuts">
-            <LaGaufreV2
-              apiUrl={'https://lasuite.numerique.gouv.fr/api/services'}
-              // The show more btn is buggy
-              showMoreLimit={9}
-            />
+            {config && (
+              <LaGaufreV2
+                apiUrl={config.gaufre_api_url}
+                // The show more btn is buggy
+                showMoreLimit={9}
+              />
+            )}
             <LanguagePicker
               size="medium"
               languages={languages}
