@@ -582,24 +582,18 @@ it('keeps recording while encoding and flushes progress on a lagging timeline', 
   }
 })
 
-it('starts the muted-input timeout at resume when the input muted during pause', async () => {
+it('keeps recording while a muted microphone still allows encoding and flushes', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
   const { manager, track } = await startRecorder()
   try {
-    await manager.pause()
+    track.muted = true
     track.onmute?.()
-    await vi.advanceTimersByTimeAsync(10_000)
-    await manager.resume()
-    for (let second = 0; second < 10; second++) {
+    for (let second = 0; second < 12; second++) {
       mocks.encode(second)
       mocks.flush()
       await vi.advanceTimersByTimeAsync(1000)
     }
     expect(manager.getState()).toBe('recording')
-    mocks.encode(10)
-    mocks.flush()
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(manager.getState()).toBe('error')
   } finally {
     await manager.dispose()
   }

@@ -106,7 +106,6 @@ type Session = {
   audioSeconds: number
   lastEncodedProgress: number
   flushedAudioSeconds: number
-  resumedAt: number
   monitor?: ReturnType<typeof setInterval>
   recoveryTimer?: ReturnType<typeof setTimeout>
   error?: Error
@@ -127,7 +126,6 @@ export class RecorderManager {
   private analyser?: AnalyserNode
   private sourceNode?: MediaStreamAudioSourceNode
   private inputStream?: MediaStream
-  private inputMutedSince?: number
   private onStartingInputEnded?: () => void
   private switchRequest = 0
 
@@ -206,13 +204,8 @@ export class RecorderManager {
     this.disconnectInput()
     this.inputStream = stream
     this.sourceNode = source
-    this.inputMutedSince = track.muted ? performance.now() : undefined
     track.onmute = () => {
-      this.inputMutedSince = performance.now()
       console.warn('[Recording] Microphone muted')
-    }
-    track.onunmute = () => {
-      this.inputMutedSince = undefined
     }
     track.onended = this.handleInputEnded
     if (device) {
@@ -229,11 +222,9 @@ export class RecorderManager {
     this.inputStream?.getTracks().forEach((track) => {
       track.onended = null
       track.onmute = null
-      track.onunmute = null
       track.stop()
     })
     this.inputStream = undefined
-    this.inputMutedSince = undefined
   }
 
   private async closeAudioGraph() {
@@ -454,7 +445,6 @@ export class RecorderManager {
           audioSeconds: 0,
           lastEncodedProgress: now,
           flushedAudioSeconds: 0,
-          resumedAt: now,
         }
         this.session = session
         stage = 'first-flush'
@@ -509,13 +499,11 @@ export class RecorderManager {
     const now = performance.now()
     // ScriptProcessor timestamps count delivered buffers. Dropped input can
     // leave the timeline behind wall time even while encoding and flushes progress.
+    // A muted microphone can still produce silence through the audio graph.
     const encodingIdleMs = now - session.lastEncodedProgress
     if (
       now - session.lastFlush > STALL_TIMEOUT_MS ||
-      encodingIdleMs > STALL_TIMEOUT_MS ||
-      (this.inputMutedSince !== undefined &&
-        now - Math.max(this.inputMutedSince, session.resumedAt) >
-          STALL_TIMEOUT_MS)
+      encodingIdleMs > STALL_TIMEOUT_MS
     ) {
       console.warn('[Recording] Capture stalled', {
         recordingId: session.id,
@@ -588,9 +576,9 @@ export class RecorderManager {
 
   private resumeSession(session: Session) {
     // Start a new watchdog window so time spent paused does not count as lag.
-    session.resumedAt = performance.now()
-    session.lastFlush = session.resumedAt
-    session.lastEncodedProgress = session.resumedAt
+    const now = performance.now()
+    session.lastFlush = now
+    session.lastEncodedProgress = now
     playSound('start')
     session.source.resume()
     console.info('[Recording] Capture resumed', { recordingId: session.id })
