@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   releaseLock: vi.fn(),
   disposeWriter: vi.fn(),
   closeSource: vi.fn(),
+  resumeContext: vi.fn(async () => {}),
   openWriter: vi.fn(),
   encode: ((_seconds: number) => {}) as (seconds: number) => void,
   flush: (() => {}) as () => void,
@@ -104,7 +105,7 @@ beforeEach(() => {
   vi.stubGlobal(
     'AudioContext',
     class {
-      async resume() {}
+      resume = mocks.resumeContext
       async close() {}
       createAnalyser = audioNode
       createMediaStreamSource = audioNode
@@ -157,6 +158,55 @@ async function startRecorder() {
   await manager.start('id', 'owner', file.name)
   return recorder
 }
+
+it('waits for microphone permission before starting Web Audio', async () => {
+  const { manager, inputs } = createRecorder()
+  const { stream, track } = microphone('allowed')
+  const permission = Promise.withResolvers<MediaStream>()
+  inputs.acquireStream.mockReturnValueOnce(permission.promise)
+
+  const started = manager.start('id', 'owner', file.name)
+  try {
+    await vi.waitFor(() => expect(inputs.acquireStream).toHaveBeenCalledOnce())
+    expect(mocks.resumeContext).not.toHaveBeenCalled()
+    mocks.resumeContext.mockImplementationOnce(async () => {
+      expect(track.stop).not.toHaveBeenCalled()
+    })
+    permission.resolve(stream)
+
+    await started
+    expect(manager.getState()).toBe('recording')
+    expect(inputs.acquireStream).toHaveBeenCalledOnce()
+    expect(mocks.resumeContext).toHaveBeenCalledOnce()
+    expect(track.stop).not.toHaveBeenCalled()
+  } finally {
+    permission.resolve(stream)
+    await started.catch(() => undefined)
+    await manager.dispose()
+  }
+})
+
+it('releases the acquired microphone if the audio context cannot be created', async () => {
+  const { manager, track } = createRecorder()
+  vi.stubGlobal(
+    'AudioContext',
+    class {
+      constructor() {
+        throw new Error('Audio context unavailable')
+      }
+    }
+  )
+
+  try {
+    await expect(manager.start('id', 'owner', file.name)).rejects.toThrow(
+      'Audio context unavailable'
+    )
+    expect(track.stop).toHaveBeenCalledOnce()
+    expect(manager.getState()).toBe('idle')
+  } finally {
+    await manager.dispose()
+  }
+})
 
 it('publishes the finished recording before releasing the capture lock', async () => {
   mocks.finalize.mockResolvedValueOnce(undefined)

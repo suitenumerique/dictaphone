@@ -82,21 +82,6 @@ export class AudioInputManager {
   }
 
   /**
-   * Requests permission to access the microphone and updates device labels.
-   * @returns A promise that resolves to true if permission is granted, false otherwise.
-   */
-  public async requestPermission(): Promise<boolean> {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      stream.getTracks().forEach((t) => t.stop()) // release immediately
-      await this.notifyListeners() // re-enumerate with labels now visible
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  /**
    * Retrieves the current permission state for accessing the microphone.
    * @returns A promise that resolves to the current permission state ('granted', 'denied', 'prompt', or 'unsupported').
    */
@@ -121,8 +106,9 @@ export class AudioInputManager {
   }
 
   /**
-   * Acquire an input stream. Explicit device requests require an exact match
-   * and reject if unavailable. Automatic selection may fall back to any input.
+   * Open a microphone and prompt for permission if required. The caller owns
+   * the stream and must stop its tracks. Explicit device requests require an
+   * exact match. Automatic selection may fall back to any input.
    */
   public async acquireStream(deviceId?: string) {
     const selectedId = deviceId ?? (await this.getSelectedDeviceId())

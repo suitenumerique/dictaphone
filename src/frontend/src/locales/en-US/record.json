@@ -81,7 +81,7 @@
     "persistentStoragePermissionDenied": "Persistent storage access is denied. Please allow persistent storage permission in your browser settings.",
     "persistentStoragePermissionRequired": "Persistent storage access is required to start recording.",
     "stopRecordingFailed": "Failed to stop recording cleanly.",
-    "recordingFailed": "Recording failed. Check your microphone permissions and try again.",
+    "recordingFailed": "Could not start recording. Please try again.",
     "uploadFailed": "Upload failed. Please retry once."
   }
 }

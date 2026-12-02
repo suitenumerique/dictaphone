@@ -158,6 +158,7 @@ export class RecorderManager {
     return run
   }
 
+  /** Take ownership of the stream and stop its tracks if connecting fails. */
   private connectInput(stream: MediaStream, requestedDeviceId?: string) {
     if (
       this.disposed ||
@@ -284,30 +285,37 @@ export class RecorderManager {
       void firstFlush.promise.catch(() => undefined)
       this.onStartingInputEnded = () =>
         firstFlush.reject(new Error('Microphone disconnected during startup'))
-      let stage = 'audio-graph'
+      let stage = 'microphone'
+      let pendingInput: MediaStream | undefined
       let releaseLock: (() => Promise<void>) | undefined
       let writer: OpfsWriter | undefined
       let output: Output | undefined
       try {
+        // WebKit can start Web Audio without a fresh gesture while the page
+        // is actively capturing. Keep the stream that grants permission open.
+        const stream = await this.inputs.acquireStream(deviceId)
+        pendingInput = stream
+        if (this.disposed) throw new Error('Recorder is unavailable')
+
+        stage = 'audio-graph'
         this.audioContext = new AudioContext({ sampleRate: SAMPLE_RATE })
         this.destination = this.audioContext.createMediaStreamDestination()
         this.destination.channelCount = 1
         this.analyser = this.audioContext.createAnalyser()
         this.analyser.fftSize = 512
         this.analyser.smoothingTimeConstant = 0.2
+        pendingInput = undefined // connectInput takes ownership
+        const inputTrack = this.connectInput(stream, deviceId)
         await withTimeout(
           this.audioContext.resume(),
           STALL_TIMEOUT_MS,
           'Audio context did not start'
         )
-        const inputTrack = this.connectInput(
-          await this.inputs.acquireStream(deviceId),
-          deviceId
-        )
         const ensureInputIsLive = () => {
           if (inputTrack.readyState === 'ended')
             throw new Error('Microphone disconnected during startup')
         }
+        ensureInputIsLive()
 
         stage = 'storage-lock'
         releaseLock = await acquireRecordingLock(id)
@@ -448,6 +456,7 @@ export class RecorderManager {
         // Cancel before terminating the worker so the stream can close and flush.
         if (output) await this.cancelOutput(output)
         writer?.dispose()
+        pendingInput?.getTracks().forEach((track) => track.stop())
         await this.closeAudioGraph()
         await releaseLock?.()
         this.setState('idle')

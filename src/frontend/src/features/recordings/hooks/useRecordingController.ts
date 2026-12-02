@@ -228,16 +228,6 @@ export function useRecordingController(autoStart = false) {
         reportStartError('record:errors.microphonePermissionDenied')
         return
       }
-      if (permission === 'prompt') {
-        console.info('[Recording] Requesting microphone permission')
-        if (!(await inputs.requestPermission())) {
-          if (isCurrent())
-            reportStartError('record:errors.microphonePermissionRequired')
-          return
-        }
-      }
-      if (!isCurrent()) return
-
       try {
         await requireRecordingOwner(ownerId)
       } catch (error) {
@@ -282,14 +272,14 @@ export function useRecordingController(autoStart = false) {
     } catch (error) {
       if (recordingId) void recoverFailedRecording(recordingId, ownerId)
       if (isCurrent()) {
-        setRecordingError(
-          error instanceof DOMException && error.name === 'QuotaExceededError'
-            ? 'record:errors.insufficientRecordingStorage'
-            : error instanceof DOMException &&
-                error.name === 'NotSupportedError'
-              ? 'record:errors.unsupportedRecording'
-              : 'record:errors.recordingFailed'
-        )
+        const name = error instanceof DOMException ? error.name : undefined
+        if (name === 'QuotaExceededError')
+          reportStartError('record:errors.insufficientRecordingStorage')
+        else if (name === 'NotSupportedError')
+          reportStartError('record:errors.unsupportedRecording')
+        else if (name === 'NotAllowedError')
+          reportStartError('record:errors.microphonePermissionRequired')
+        else reportStartError('record:errors.recordingFailed')
       }
     } finally {
       startingRef.current = false
