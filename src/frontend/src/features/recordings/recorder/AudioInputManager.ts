@@ -12,6 +12,13 @@ const EXCLUDED_INPUTS = [
   'intel display audio',
 ]
 
+export function isMissingAudioInputError(error: unknown) {
+  return (
+    error instanceof DOMException &&
+    (error.name === 'NotFoundError' || error.name === 'OverconstrainedError')
+  )
+}
+
 /**
  * Manages audio input devices, including device selection, subscribing to device change events,
  * and acquiring media streams from audio input devices.
@@ -108,16 +115,25 @@ export class AudioInputManager {
   /**
    * Open a microphone and prompt for permission if required. The caller owns
    * the stream and must stop its tracks. Explicit device requests require an
-   * exact match. Automatic selection may fall back to any input.
+   * exact match unless fallback is allowed and the device cannot be found.
+   * Automatic selection may fall back to any input.
    */
-  public async acquireStream(deviceId?: string) {
+  public async acquireStream(
+    deviceId?: string,
+    { allowFallback = false } = {}
+  ) {
     const selectedId = deviceId ?? (await this.getSelectedDeviceId())
     try {
       return await navigator.mediaDevices.getUserMedia({
         audio: selectedId ? { deviceId: { exact: selectedId } } : true,
       })
     } catch (error) {
-      if (deviceId !== undefined || !selectedId) throw error
+      if (
+        !selectedId ||
+        (deviceId !== undefined &&
+          !(allowFallback && isMissingAudioInputError(error)))
+      )
+        throw error
       return navigator.mediaDevices.getUserMedia({ audio: true })
     }
   }

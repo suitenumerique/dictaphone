@@ -7,7 +7,10 @@ import {
   Quality,
   StreamTarget,
 } from 'mediabunny'
-import { AudioInputManager } from './AudioInputManager'
+import {
+  isMissingAudioInputError,
+  type AudioInputManager,
+} from './AudioInputManager'
 import { acquireRecordingLock, openRecording } from './opfs'
 import { OpfsWriter } from './OpfsWriter'
 import { inspectRecording } from './recoverOgg'
@@ -21,6 +24,9 @@ const MONITOR_INTERVAL_MS = 1000
 const MAX_UNFLUSHED_BYTES = 256 * 1024
 const CAPTURE_GAP_SECONDS = 0.25
 const quality = new Quality({ bitrate: OPUS_BITRATE })
+
+/** Microphone acquisition failed before the audio graph or storage was opened. */
+export class MicrophoneUnavailableError extends Error {}
 
 /**
  * Probe native mono Opus encoding and the APIs needed to save it during capture.
@@ -266,12 +272,16 @@ export class RecorderManager {
     })
   }
 
-  /** Resolve after the first page containing audio has been flushed to OPFS. */
+  /**
+   * Resolve after the first page containing audio has been flushed to OPFS.
+   * The preferred input can fall back to the browser's default if unavailable.
+   * Reject with MicrophoneUnavailableError if no microphone could be found.
+   */
   async start(
     id: string,
     ownerId: string,
     filename: string,
-    deviceId?: string
+    preferredDeviceId?: string
   ) {
     return this.enqueue(async () => {
       if (this.disposed || this.session)
@@ -293,7 +303,9 @@ export class RecorderManager {
       try {
         // WebKit can start Web Audio without a fresh gesture while the page
         // is actively capturing. Keep the stream that grants permission open.
-        const stream = await this.inputs.acquireStream(deviceId)
+        const stream = await this.inputs.acquireStream(preferredDeviceId, {
+          allowFallback: true,
+        })
         pendingInput = stream
         if (this.disposed) throw new Error('Recorder is unavailable')
 
@@ -305,7 +317,7 @@ export class RecorderManager {
         this.analyser.fftSize = 512
         this.analyser.smoothingTimeConstant = 0.2
         pendingInput = undefined // connectInput takes ownership
-        const inputTrack = this.connectInput(stream, deviceId)
+        const inputTrack = this.connectInput(stream)
         await withTimeout(
           this.audioContext.resume(),
           STALL_TIMEOUT_MS,
@@ -460,6 +472,11 @@ export class RecorderManager {
         await this.closeAudioGraph()
         await releaseLock?.()
         this.setState('idle')
+        if (stage === 'microphone' && isMissingAudioInputError(error)) {
+          throw new MicrophoneUnavailableError('No microphone could be found', {
+            cause: error,
+          })
+        }
         throw error
       } finally {
         this.onStartingInputEnded = undefined

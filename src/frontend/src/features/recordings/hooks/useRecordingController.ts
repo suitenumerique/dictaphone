@@ -2,6 +2,7 @@ import { useConfig } from '@/api/useConfig.ts'
 import { AudioInputManager } from '@/features/recordings/recorder'
 import { OGG_MIME_TYPE } from '@/features/recordings/recorder/opfs'
 import {
+  MicrophoneUnavailableError,
   RecorderManager,
   supportsOpusRecording,
 } from '@/features/recordings/recorder/RecorderManager'
@@ -26,6 +27,7 @@ type RecordingError =
   | 'record:errors.microphonePermissionDenied'
   | 'record:errors.microphonePermissionRequired'
   | 'record:errors.microphoneSwitchFailed'
+  | 'record:errors.microphoneUnavailable'
   | 'record:errors.recordingFailed'
   | 'record:errors.recordingAccountChanged'
   | 'record:errors.recordingAccountVerificationFailed'
@@ -279,6 +281,8 @@ export function useRecordingController(autoStart = false) {
           reportStartError('record:errors.unsupportedRecording')
         else if (name === 'NotAllowedError')
           reportStartError('record:errors.microphonePermissionRequired')
+        else if (error instanceof MicrophoneUnavailableError)
+          reportStartError('record:errors.microphoneUnavailable')
         else reportStartError('record:errors.recordingFailed')
       }
     } finally {

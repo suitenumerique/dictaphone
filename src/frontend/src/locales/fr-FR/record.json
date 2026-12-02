@@ -78,6 +78,7 @@
     "storageInitializationFailed": "Impossible d'initialiser le stockage local de l'enregistrement.",
     "microphonePermissionDenied": "L'accès au microphone est refusé. Autorisez le microphone dans les paramètres de votre navigateur.",
     "microphonePermissionRequired": "L'accès au microphone est requis pour démarrer l'enregistrement.",
+    "microphoneUnavailable": "Aucun microphone n’a pu être ouvert. Vérifiez qu’un microphone est connecté et activé, puis réessayez.",
     "persistentStoragePermissionDenied": "L'accès au stockage persistant est refusé. Autorisez le stockage persistant dans les paramètres de votre navigateur.",
     "persistentStoragePermissionRequired": "L'accès au stockage persistant est requis pour démarrer l'enregistrement.",
     "stopRecordingFailed": "Échec de l'arrêt propre de l'enregistrement.",

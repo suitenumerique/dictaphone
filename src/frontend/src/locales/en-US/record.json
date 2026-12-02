@@ -78,6 +78,7 @@
     "storageInitializationFailed": "Failed to initialize local recording storage.",
     "microphonePermissionDenied": "Microphone access is denied. Please allow microphone permission in your browser settings.",
     "microphonePermissionRequired": "Microphone access is required to start recording.",
+    "microphoneUnavailable": "No microphone could be opened. Check that a microphone is connected and enabled, then try again.",
     "persistentStoragePermissionDenied": "Persistent storage access is denied. Please allow persistent storage permission in your browser settings.",
     "persistentStoragePermissionRequired": "Persistent storage access is required to start recording.",
     "stopRecordingFailed": "Failed to stop recording cleanly.",

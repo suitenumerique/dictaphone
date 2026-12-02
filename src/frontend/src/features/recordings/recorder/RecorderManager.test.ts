@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AudioInputManager } from './AudioInputManager'
-import { RecorderManager } from './RecorderManager'
+import { MicrophoneUnavailableError, RecorderManager } from './RecorderManager'
 
 const mocks = vi.hoisted(() => ({
   finalize: vi.fn(),
@@ -186,6 +186,70 @@ it('waits for microphone permission before starting Web Audio', async () => {
   }
 })
 
+it.each(['NotFoundError', 'OverconstrainedError'])(
+  'starts with the browser default when the preferred microphone fails with %s',
+  async (name) => {
+    const { manager, inputs, onInputChange } = createRecorder()
+    const { stream, track } = microphone('working')
+    const getUserMedia = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new DOMException('Requested device not found', name)
+      )
+      .mockResolvedValueOnce(stream)
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+    const audioInputs = new AudioInputManager()
+    inputs.acquireStream.mockImplementation(
+      audioInputs.acquireStream.bind(audioInputs)
+    )
+
+    try {
+      await manager.start('id', 'owner', file.name, 'missing')
+      expect(getUserMedia.mock.calls).toEqual([
+        [{ audio: { deviceId: { exact: 'missing' } } }],
+        [{ audio: true }],
+      ])
+      expect(onInputChange).toHaveBeenCalledWith('working')
+      expect(manager.getState()).toBe('recording')
+      expect(track.stop).not.toHaveBeenCalled()
+    } finally {
+      await manager.dispose()
+      audioInputs.dispose()
+    }
+  }
+)
+
+it('returns to idle when no microphone can be found and allows a later retry', async () => {
+  const { manager, inputs } = createRecorder()
+  const { stream } = microphone('working')
+  const error = new DOMException('Requested device not found', 'NotFoundError')
+  const getUserMedia = vi
+    .fn()
+    .mockRejectedValueOnce(error)
+    .mockRejectedValueOnce(error)
+    .mockRejectedValueOnce(error)
+    .mockResolvedValueOnce(stream)
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  const audioInputs = new AudioInputManager()
+  inputs.acquireStream.mockImplementation(
+    audioInputs.acquireStream.bind(audioInputs)
+  )
+
+  try {
+    await expect(
+      manager.start('id', 'owner', file.name, 'missing')
+    ).rejects.toBeInstanceOf(MicrophoneUnavailableError)
+    expect(manager.getState()).toBe('idle')
+    expect(mocks.openWriter).not.toHaveBeenCalled()
+
+    await manager.start('next', 'owner', file.name, 'missing')
+    expect(manager.getState()).toBe('recording')
+  } finally {
+    await manager.dispose()
+    audioInputs.dispose()
+  }
+})
+
 it('releases the acquired microphone if the audio context cannot be created', async () => {
   const { manager, track } = createRecorder()
   const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -321,6 +385,18 @@ it('allows automatic acquisition to fall back and requires an exact explicit req
   expect(getUserMedia).toHaveBeenCalledOnce()
   await expect(inputs.acquireStream()).resolves.toBe(fallback.stream)
   expect(getUserMedia).toHaveBeenLastCalledWith({ audio: true })
+})
+
+it('does not retry a denied microphone request when startup fallback is enabled', async () => {
+  const error = new DOMException('Permission denied', 'NotAllowedError')
+  const getUserMedia = vi.fn().mockRejectedValue(error)
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  const inputs = new AudioInputManager()
+
+  await expect(
+    inputs.acquireStream('requested', { allowFallback: true })
+  ).rejects.toBe(error)
+  expect(getUserMedia).toHaveBeenCalledOnce()
 })
 
 it('stops while microphone acquisition is pending and releases the late stream', async () => {
