@@ -69,6 +69,7 @@ export function useRecordingController(autoStart = false) {
   )
   const [recordingWarning, setRecordingWarning] =
     useState<StorageWarning | null>(null)
+  const maxDuration = appConfig?.audio_recording?.max_duration_seconds ?? 0
 
   useEffect(() => {
     const inputs = new AudioInputManager()
@@ -161,15 +162,28 @@ export function useRecordingController(autoStart = false) {
 
   useEffect(() => {
     if (recorderState !== 'recording') return
+    const durationLimitMs = maxDuration * 1000
+    let lastPublished = accumulatedMs.current
     const timer = window.setInterval(() => {
-      if (startedAt.current !== null) {
-        setRecordingDurationMs(
-          accumulatedMs.current + performance.now() - startedAt.current
-        )
-      }
+      if (startedAt.current === null) return
+      const elapsed =
+        accumulatedMs.current + performance.now() - startedAt.current
+      const reachedLimit =
+        durationLimitMs > 0 &&
+        lastPublished < durationLimitMs &&
+        elapsed >= durationLimitMs
+      // The display shows whole seconds. A fractional duration limit still
+      // needs to trigger the recording split on the first tick past it.
+      if (
+        !reachedLimit &&
+        Math.floor(lastPublished / 1000) === Math.floor(elapsed / 1000)
+      )
+        return
+      lastPublished = elapsed
+      setRecordingDurationMs(elapsed)
     }, 250)
     return () => window.clearInterval(timer)
-  }, [recorderState])
+  }, [maxDuration, recorderState])
 
   const startRecording = useCallback(async () => {
     const recorder = recorderRef.current
@@ -369,7 +383,6 @@ export function useRecordingController(autoStart = false) {
     return () => window.clearTimeout(timer)
   }, [appConfig, autoStart, ownerId, startRecording])
 
-  const maxDuration = appConfig?.audio_recording?.max_duration_seconds ?? 0
   useEffect(() => {
     const recorder = recorderRef.current
     if (
@@ -391,6 +404,25 @@ export function useRecordingController(autoStart = false) {
       splitInFlight.current = false
     })
   }, [maxDuration, recordingDurationMs, recorderState, startRecording])
+
+  const switchAudioInput = useCallback(async (id: string) => {
+    const recorder = recorderRef.current
+    if (!recorder) return
+    try {
+      const state = recorder.getState()
+      if (isRecordingSessionActive(state)) {
+        await recorder.switchInput(id)
+      } else if (['idle', 'stopped', 'error'].includes(state)) {
+        // With no connected track, this is a preference for the next start.
+        setSelectedAudioInputId(id)
+      }
+    } catch {
+      if (recorderRef.current === recorder) {
+        console.info('[Recording] Microphone switch failed')
+        setRecordingError('record:errors.microphoneSwitchFailed')
+      }
+    }
+  }, [])
 
   return {
     recorderState,
@@ -415,24 +447,6 @@ export function useRecordingController(autoStart = false) {
     stopRecording: async () => {
       return (await recorderRef.current?.stop()) ?? false
     },
-    switchAudioInput: async (id: string) => {
-      const recorder = recorderRef.current
-      const inputs = inputsRef.current
-      if (!recorder || !inputs) return
-      try {
-        const state = recorder.getState()
-        if (isRecordingSessionActive(state)) {
-          await recorder.switchInput(id)
-        } else if (['idle', 'stopped', 'error'].includes(state)) {
-          // With no connected track, this is a preference for the next start.
-          setSelectedAudioInputId(id)
-        }
-      } catch {
-        if (recorderRef.current === recorder) {
-          console.info('[Recording] Microphone switch failed')
-          setRecordingError('record:errors.microphoneSwitchFailed')
-        }
-      }
-    },
+    switchAudioInput,
   }
 }

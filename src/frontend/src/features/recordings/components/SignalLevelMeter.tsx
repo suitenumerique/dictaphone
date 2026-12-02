@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Tooltip } from '@gouvfr-lasuite/ui-components'
 import { Warning } from '@gouvfr-lasuite/ui-components/icons'
 
-const UPDATE_INTERVAL_MS = 33
+const UPDATE_INTERVAL_MS = 1000 / 30
 const BAR_SPAWN_INTERVAL_MS = 100
 const NO_SOUND_DELAY_MS = 3_000
 const BAR_WIDTH_PX = 5
@@ -25,7 +25,7 @@ const NOISE_GATE_OFFSET = 0.02
 // lower = slower adaptation, higher = faster tracking
 const NOISE_FLOOR_SMOOTHING = 0.08
 
-export function SignalLevelMeter({
+export const SignalLevelMeter = memo(function SignalLevelMeter({
   analyserNode,
   isActive,
   ariaLabel,
@@ -42,6 +42,13 @@ export function SignalLevelMeter({
 }) {
   const meterRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const drawingRef = useRef<{
+    context: CanvasRenderingContext2D
+    width: number
+    height: number
+    fadeWidth: number
+    leftFade: CanvasGradient
+  } | null>(null)
   const lastRenderedPercentRef = useRef(-1)
   const currentLevelRef = useRef(0)
   const isActiveRef = useRef(isActive)
@@ -49,25 +56,18 @@ export function SignalLevelMeter({
   const barScrollOffsetRef = useRef(0)
   const noiseFloorRef = useRef(0)
   const zeroSinceRef = useRef<number | null>(null)
-  const lowSinceRef = useRef<number | null>(null)
   const [soundStatus, setSoundStatus] = useState<'no-sound' | null>(null)
+  const soundStatusRef = useRef(soundStatus)
+  const updateSoundStatus = useCallback((next: typeof soundStatus) => {
+    if (soundStatusRef.current === next) return
+    soundStatusRef.current = next
+    setSoundStatus(next)
+  }, [])
 
   const drawBars = useCallback(() => {
-    const canvas = canvasRef.current
-    if (!canvas) {
-      return
-    }
-
-    const ctx = canvas.getContext('2d')
-    if (!ctx) {
-      return
-    }
-
-    const width = canvas.clientWidth
-    const height = canvas.clientHeight
-    if (width <= 0 || height <= 0) {
-      return
-    }
+    const drawing = drawingRef.current
+    if (!drawing) return
+    const { context: ctx, width, height, fadeWidth, leftFade } = drawing
 
     ctx.clearRect(0, 0, width, height)
 
@@ -99,10 +99,6 @@ export function SignalLevelMeter({
       }
     }
 
-    const fadeWidth = Math.min(42, width * 0.3)
-    const leftFade = ctx.createLinearGradient(0, 0, fadeWidth, 0)
-    leftFade.addColorStop(0, '#ffffff')
-    leftFade.addColorStop(1, 'rgba(255, 255, 255, 0)')
     ctx.fillStyle = leftFade
     ctx.fillRect(0, 0, fadeWidth, height)
   }, [])
@@ -114,9 +110,8 @@ export function SignalLevelMeter({
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas) {
-      return
-    }
+    const context = canvas?.getContext('2d')
+    if (!canvas || !context) return
 
     const resizeCanvas = () => {
       const width = Math.max(1, Math.round(canvas.clientWidth))
@@ -125,6 +120,12 @@ export function SignalLevelMeter({
         canvas.width = width
         canvas.height = height
       }
+      // Cache canvas dimensions and gradient so drawing never reads layout.
+      const fadeWidth = Math.min(42, width * 0.3)
+      const leftFade = context.createLinearGradient(0, 0, fadeWidth, 0)
+      leftFade.addColorStop(0, '#ffffff')
+      leftFade.addColorStop(1, 'rgba(255, 255, 255, 0)')
+      drawingRef.current = { context, width, height, fadeWidth, leftFade }
       drawBars()
     }
 
@@ -134,6 +135,7 @@ export function SignalLevelMeter({
 
     return () => {
       resizeObserver.disconnect()
+      drawingRef.current = null
     }
   }, [drawBars])
 
@@ -154,10 +156,8 @@ export function SignalLevelMeter({
 
     if (!isActive || !analyserNode) {
       zeroSinceRef.current = null
-      lowSinceRef.current = null
       noiseFloorRef.current = 0
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSoundStatus(null)
+      updateSoundStatus(null)
       setMeterPercent(0)
       return
     }
@@ -173,9 +173,7 @@ export function SignalLevelMeter({
       frequencySamples.length - 1,
       Math.ceil(SPEECH_MAX_HZ / frequencyBinSize)
     )
-    const setStatusFromLevel = (levelPercent: number) => {
-      const now = Date.now()
-
+    const setStatusFromLevel = (levelPercent: number, now: number) => {
       if (levelPercent === 0) {
         zeroSinceRef.current ??= now
       } else {
@@ -186,22 +184,14 @@ export function SignalLevelMeter({
         zeroSinceRef.current !== null &&
         now - zeroSinceRef.current >= NO_SOUND_DELAY_MS
       ) {
-        setSoundStatus('no-sound')
+        updateSoundStatus('no-sound')
         return
       }
 
-      setSoundStatus(null)
+      updateSoundStatus(null)
     }
 
-    const computeLevel = () => {
-      if (document.visibilityState !== 'visible') {
-        zeroSinceRef.current = null
-        lowSinceRef.current = null
-        setSoundStatus(null)
-        setMeterPercent(0)
-        return
-      }
-
+    const computeLevel = (now: number) => {
       analyserNode.getByteFrequencyData(frequencySamples)
 
       let bandEnergySum = 0
@@ -228,25 +218,7 @@ export function SignalLevelMeter({
       const levelPercent = Math.round(boostedLevel * 100)
 
       setMeterPercent(levelPercent)
-      setStatusFromLevel(levelPercent)
-    }
-
-    computeLevel()
-    const intervalId = window.setInterval(computeLevel, UPDATE_INTERVAL_MS)
-
-    return () => {
-      window.clearInterval(intervalId)
-      zeroSinceRef.current = null
-      lowSinceRef.current = null
-      noiseFloorRef.current = 0
-      setSoundStatus(null)
-      setMeterPercent(0)
-    }
-  }, [analyserNode, isActive])
-
-  useEffect(() => {
-    if (!isActive || !analyserNode) {
-      return
+      setStatusFromLevel(levelPercent, now)
     }
 
     const pushBar = () => {
@@ -258,7 +230,7 @@ export function SignalLevelMeter({
       bars.push(height)
       const maxVisibleBars = Math.max(
         1,
-        Math.floor((canvasRef.current?.clientWidth ?? 0) / BAR_STEP_PX)
+        Math.floor((drawingRef.current?.width ?? 0) / BAR_STEP_PX)
       )
       if (bars.length > maxVisibleBars) {
         bars.shift()
@@ -267,29 +239,55 @@ export function SignalLevelMeter({
 
     const speedPxPerMs = BAR_STEP_PX / BAR_SPAWN_INTERVAL_MS
     let rafId = 0
-    let previousTime = performance.now()
+    let previousTime = 0
+    let nextDrawAt = 0
 
     const animate = (now: number) => {
-      const elapsed = now - previousTime
+      rafId = window.requestAnimationFrame(animate)
+      if (now < nextDrawAt) return
+      const lateness = now - nextDrawAt
+      nextDrawAt = now + UPDATE_INTERVAL_MS - (lateness % UPDATE_INTERVAL_MS)
+      // A stalled frame is allowed to add at most one bar. Replaying all
+      // missed bars would do extra work without any corresponding samples.
+      const elapsed = Math.min(now - previousTime, BAR_SPAWN_INTERVAL_MS)
       previousTime = now
+      computeLevel(now)
       barScrollOffsetRef.current += elapsed * speedPxPerMs
 
-      while (barScrollOffsetRef.current >= BAR_STEP_PX) {
+      if (barScrollOffsetRef.current >= BAR_STEP_PX) {
         barScrollOffsetRef.current -= BAR_STEP_PX
         pushBar()
       }
 
       drawBars()
-      rafId = window.requestAnimationFrame(animate)
     }
 
-    rafId = window.requestAnimationFrame(animate)
+    const updateVisibility = () => {
+      window.cancelAnimationFrame(rafId)
+      if (document.visibilityState === 'visible') {
+        previousTime = performance.now()
+        nextDrawAt = previousTime
+        rafId = window.requestAnimationFrame(animate)
+      } else {
+        zeroSinceRef.current = null
+        updateSoundStatus(null)
+        setMeterPercent(0)
+      }
+    }
+
+    updateVisibility()
+    document.addEventListener('visibilitychange', updateVisibility)
 
     return () => {
+      document.removeEventListener('visibilitychange', updateVisibility)
       window.cancelAnimationFrame(rafId)
       barScrollOffsetRef.current = 0
+      zeroSinceRef.current = null
+      noiseFloorRef.current = 0
+      updateSoundStatus(null)
+      setMeterPercent(0)
     }
-  }, [analyserNode, drawBars, isActive])
+  }, [analyserNode, drawBars, isActive, updateSoundStatus])
 
   const statusLabel =
     soundStatus === 'no-sound'
@@ -334,4 +332,4 @@ export function SignalLevelMeter({
       </div>
     </div>
   )
-}
+})
