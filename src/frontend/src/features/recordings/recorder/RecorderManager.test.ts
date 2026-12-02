@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   releaseLock: vi.fn(),
   disposeWriter: vi.fn(),
   closeSource: vi.fn(),
+  pauseSource: vi.fn(),
+  resumeSource: vi.fn(),
   resumeContext: vi.fn(async () => {}),
   openWriter: vi.fn(),
   startOutput: vi.fn(async () => {
@@ -25,8 +27,8 @@ vi.mock('mediabunny', () => ({
   Quality: class {},
   MediaStreamAudioTrackSource: class {
     close = mocks.closeSource
-    pause() {}
-    resume() {}
+    pause = mocks.pauseSource
+    resume = mocks.resumeSource
     private error = Promise.withResolvers<never>()
     errorPromise = this.error.promise
     constructor(
@@ -471,7 +473,7 @@ it('fails startup if the input ends while opening storage', async () => {
   await manager.dispose()
 })
 
-it('closes startup gaps, tolerates short interruptions in capture, and stops on a longer gap', async () => {
+it('closes startup gaps and automatically resumes after pausing for a longer capture gap', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const { manager, onFinished } = createRecorder()
   const outputStarted = Promise.withResolvers<void>()
@@ -496,23 +498,48 @@ it('closes startup gaps, tolerates short interruptions in capture, and stops on 
     // Keep elapsed time in the file after startup, including a 10-second gap.
     expect(mocks.capture(19.04, 0.02)).toBeCloseTo(10.08)
     expect(manager.getState()).toBe('recording')
-    expect(() => mocks.capture(29.08, 0.02)).toThrow(
-      'Audio capture gap exceeded the limit'
-    )
-    await vi.waitFor(() => {
-      expect(manager.getState()).toBe('error')
-      expect(onFinished).toHaveBeenCalledWith(
-        'id',
-        { file, durationMs: 1000 },
-        true
-      )
-    })
+    expect(mocks.capture(29.08, 0.02)).toBeCloseTo(10.1)
+    expect(manager.getState()).toBe('recovering')
+    expect(mocks.pauseSource).toHaveBeenCalledOnce()
+
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(manager.getState()).toBe('recovering')
+    expect(mocks.resumeSource).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(manager.getState()).toBe('recording')
+    expect(mocks.resumeSource).toHaveBeenCalledOnce()
+    expect(mocks.capture(29.1, 0.02)).toBeCloseTo(10.12)
+    expect(onFinished).not.toHaveBeenCalled()
+    expect(mocks.openWriter).toHaveBeenCalledOnce()
   } finally {
     if (manager.getState() === 'starting') {
       mocks.writePage()
       mocks.flush()
     }
     await started.catch(() => undefined)
+    await manager.dispose()
+  }
+})
+
+it('saves the same recording and cancels automatic resume when stopped during recovery', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const { manager, onFinished } = await startRecorder()
+
+  try {
+    mocks.capture(0, 0.02)
+    mocks.capture(12, 0.02)
+    expect(manager.getState()).toBe('recovering')
+
+    await expect(manager.stop()).resolves.toBe(true)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(manager.getState()).toBe('stopped')
+    expect(mocks.resumeSource).not.toHaveBeenCalled()
+    expect(onFinished).toHaveBeenCalledWith(
+      'id',
+      { file, durationMs: 1000 },
+      false
+    )
+  } finally {
     await manager.dispose()
   }
 })

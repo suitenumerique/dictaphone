@@ -36,7 +36,7 @@ export default function RecordComponent() {
     recordingError,
     recordingWarning,
     isPaused,
-    canPauseOrStop,
+    isRecordingInProgress,
     canStart,
     startRecording,
     pauseRecording,
@@ -46,8 +46,8 @@ export default function RecordComponent() {
   } = useRecordingController(true)
 
   const [, navigate] = useLocation()
-  const isRecordingInProgress =
-    recorderState === 'recording' || recorderState === 'paused'
+  const isRecovering = recorderState === 'recovering'
+  const isCapturePaused = isPaused || isRecovering
   const isStarting = recorderState === 'starting'
   const isStopping = recorderState === 'stopping'
 
@@ -79,9 +79,11 @@ export default function RecordComponent() {
 
   const statusLabel = isRecordingInProgress
     ? t(
-        isPaused
-          ? 'record:status.recordingPaused'
-          : 'record:status.recordingInProgress'
+        isRecovering
+          ? 'record:status.processingAudio'
+          : isPaused
+            ? 'record:status.recordingPaused'
+            : 'record:status.recordingInProgress'
       )
     : isStarting
       ? t('record:status.requestingPermission')
@@ -149,7 +151,7 @@ export default function RecordComponent() {
       <div className="record-component__content">
         <p
           className={`record-component__status ${
-            isPaused
+            isCapturePaused
               ? 'record-component__status--paused'
               : isStarting
                 ? 'record-component__status--starting'
@@ -161,7 +163,7 @@ export default function RecordComponent() {
         >
           <span className="material-icons" aria-hidden="true">
             {isRecordingInProgress
-              ? isPaused
+              ? isCapturePaused
                 ? 'pause'
                 : 'fiber_manual_record'
               : isStarting
@@ -183,7 +185,7 @@ export default function RecordComponent() {
           <p
             className={clsx(
               'record-component__timer',
-              recorderState === 'paused' ? 'paused' : ''
+              isCapturePaused ? 'paused' : ''
             )}
           >
             {formatDuration(recordingDurationMs)}
@@ -240,7 +242,7 @@ export default function RecordComponent() {
                   onClick={() =>
                     void (isPaused ? resumeRecording() : pauseRecording())
                   }
-                  disabled={!canPauseOrStop}
+                  disabled={isRecovering}
                 >
                   <span className="material-icons" aria-hidden="true">
                     {isPaused ? 'play_arrow' : 'pause'}
@@ -258,7 +260,6 @@ export default function RecordComponent() {
                   color="error"
                   className="record-component__button"
                   onClick={() => void handleStop()}
-                  disabled={!canPauseOrStop}
                 >
                   <span className="material-icons" aria-hidden="true">
                     stop_circle

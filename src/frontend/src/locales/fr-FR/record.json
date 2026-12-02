@@ -38,6 +38,7 @@
     "requestingPermission": "En attente de l'autorisation du micro",
     "recordingInProgress": "Enregistrement en cours",
     "recordingPaused": "Enregistrement en pause",
+    "processingAudio": "Traitement de l’audio en cours. L’enregistrement est en pause et reprendra automatiquement dans quelques secondes. Attendez la reprise avant de parler.",
     "uploadFailed": "Transfert interrompu"
   },
   "uploadRecovery": {

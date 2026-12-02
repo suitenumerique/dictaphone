@@ -11,7 +11,10 @@ import {
   requestPersistentStorage,
   STORAGE_CHECK_INTERVAL_MS,
 } from '@/features/recordings/recorder/RecordingStorageMonitor'
-import type { RecorderLifecycleState } from '@/features/recordings/recorder/types'
+import {
+  isRecordingSessionActive,
+  type RecorderLifecycleState,
+} from '@/features/recordings/recorder/types'
 import {
   recoverFailedRecording,
   requireRecordingOwner,
@@ -83,7 +86,7 @@ export function useRecordingController(autoStart = false) {
         }
         setRecorderState(nextState)
         setAnalyserNode(
-          nextState === 'recording' || nextState === 'paused'
+          isRecordingSessionActive(nextState)
             ? recorder.getAnalyserNode()
             : null
         )
@@ -122,10 +125,11 @@ export function useRecordingController(autoStart = false) {
     inputsRef.current = inputs
     const unsubscribe = inputs.subscribe((devices) => {
       setAudioInputs(devices)
+      const state = recorder.getState()
       if (
-        ['starting', 'recording', 'paused', 'stopping'].includes(
-          recorder.getState()
-        )
+        state === 'starting' ||
+        state === 'stopping' ||
+        isRecordingSessionActive(state)
       )
         return
       setSelectedAudioInputId((id) =>
@@ -148,7 +152,8 @@ export function useRecordingController(autoStart = false) {
   useEffect(() => {
     const recorder = recorderRef.current
     if (captureOwner.current && captureOwner.current !== ownerId && recorder) {
-      if (['starting', 'recording', 'paused'].includes(recorder.getState()))
+      const state = recorder.getState()
+      if (state === 'starting' || isRecordingSessionActive(state))
         console.info('[Recording] Stopping capture because the account changed')
       void recorder.stop()
     }
@@ -295,7 +300,7 @@ export function useRecordingController(autoStart = false) {
     }
   }, [appConfig, ownerId, selectedAudioInputId, t])
 
-  const active = recorderState === 'recording' || recorderState === 'paused'
+  const active = isRecordingSessionActive(recorderState)
   useEffect(() => {
     const recorder = recorderRef.current
     if (!active || !recorder) return
@@ -398,7 +403,7 @@ export function useRecordingController(autoStart = false) {
       ? t(recordingWarning.key, { count: recordingWarning.count })
       : null,
     canStart: Boolean(appConfig),
-    canPauseOrStop: active,
+    isRecordingInProgress: active,
     isPaused: recorderState === 'paused',
     startRecording,
     pauseRecording: async () => {
@@ -416,7 +421,7 @@ export function useRecordingController(autoStart = false) {
       if (!recorder || !inputs) return
       try {
         const state = recorder.getState()
-        if (state === 'recording' || state === 'paused') {
+        if (isRecordingSessionActive(state)) {
           await recorder.switchInput(id)
         } else if (['idle', 'stopped', 'error'].includes(state)) {
           // With no connected track, this is a preference for the next start.

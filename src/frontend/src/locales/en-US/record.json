@@ -38,6 +38,7 @@
     "requestingPermission": "Waiting for microphone permission",
     "recordingInProgress": "Recording in progress",
     "recordingPaused": "Recording paused",
+    "processingAudio": "Processing audio. Recording is paused and will resume automatically in a few seconds. Wait for recording to resume before speaking.",
     "uploadFailed": "Upload interrupted"
   },
   "uploadRecovery": {

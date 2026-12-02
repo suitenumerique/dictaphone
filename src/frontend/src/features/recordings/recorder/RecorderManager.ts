@@ -15,7 +15,7 @@ import { acquireRecordingLock, openRecording } from './opfs'
 import { OpfsWriter } from './OpfsWriter'
 import { inspectRecording } from './recoverOgg'
 import { OPUS_BITRATE } from './RecordingStorageMonitor'
-import type { RecorderLifecycleState } from './types'
+import { isRecordingSessionActive, type RecorderLifecycleState } from './types'
 
 const SAMPLE_RATE = 48_000
 const STALL_TIMEOUT_MS = 10_000
@@ -25,7 +25,8 @@ const FINALIZE_TIMEOUT_MS = 20_000
 const MONITOR_INTERVAL_MS = 1000
 const MAX_UNFLUSHED_BYTES = 512 * 1024
 const STARTUP_GAP_TRIM_SECONDS = 0.25
-const MAX_CAPTURE_GAP_SECONDS = 10
+const CAPTURE_RECOVERY_GAP_SECONDS = 10
+const CAPTURE_RECOVERY_PAUSE_MS = 1500
 const quality = new Quality({ bitrate: OPUS_BITRATE })
 
 /** Microphone acquisition failed before the audio graph or storage was opened. */
@@ -107,6 +108,7 @@ type Session = {
   flushedAudioSeconds: number
   resumedAt: number
   monitor?: ReturnType<typeof setInterval>
+  recoveryTimer?: ReturnType<typeof setTimeout>
   error?: Error
 }
 
@@ -341,7 +343,7 @@ export class RecorderManager {
         // acknowledges writes separately from flushes, and headers carry no audio.
         const pendingPages: { end: number; seconds: number }[] = []
         let nextSampleAt: number | undefined
-        let startupGapSeconds = 0
+        let skippedGapSeconds = 0
         let preSkip = 0
         const fail = (error: Error) => {
           firstFlush.reject(error)
@@ -372,17 +374,21 @@ export class RecorderManager {
                     ? 0
                     : sample.timestamp - nextSampleAt
                 if (session && session.flushedAudioSeconds > 0) {
-                  if (gap > MAX_CAPTURE_GAP_SECONDS) {
-                    throw new Error('Audio capture gap exceeded the limit')
+                  console.log(gap)
+                  if (gap > CAPTURE_RECOVERY_GAP_SECONDS) {
+                    // Skip the missing input so the encoder can drain its
+                    // backlog without first encoding several seconds of silence.
+                    skippedGapSeconds += gap
+                    this.pauseForGap(session, gap)
                   }
                 } else if (gap > STARTUP_GAP_TRIM_SECONDS) {
                   // Encoder warm-up can drop samples. Close startup gaps so
                   // silence inserted by Mediabunny cannot trigger first flush.
-                  startupGapSeconds += gap
+                  skippedGapSeconds += gap
                 }
                 nextSampleAt = sample.timestamp + sample.duration
-                if (startupGapSeconds > 0) {
-                  sample.setTimestamp(sample.timestamp - startupGapSeconds)
+                if (skippedGapSeconds > 0) {
+                  sample.setTimestamp(sample.timestamp - skippedGapSeconds)
                 }
                 // The destination is mono. Mediabunny's ScriptProcessor path can
                 // duplicate it into two channels, so take one plane if needed.
@@ -468,7 +474,7 @@ export class RecorderManager {
         )
         console.info('[Recording] Ogg Opus capture started', {
           recordingId: id,
-          startupGapMs: Math.round(startupGapSeconds * 1000),
+          startupGapMs: Math.round(skippedGapSeconds * 1000),
         })
         playSound('start')
         this.setState('recording')
@@ -529,12 +535,37 @@ export class RecorderManager {
   private fail(session: Session, error: Error) {
     if (session !== this.session || session.error) return
     session.error = error
-    if (this.state === 'recording' || this.state === 'paused') {
+    if (isRecordingSessionActive(this.state)) {
       this.setState('stopping')
     }
     void this.enqueue(async () => {
       if (session === this.session) await this.finish(session, true)
     })
+  }
+
+  /** Pause intake while already queued audio continues through the pipeline. */
+  private pauseForGap(session: Session, gap: number) {
+    if (this.disposed || session !== this.session || this.state !== 'recording')
+      return
+    // Pause synchronously so incoming samples cannot add to the encoder queue
+    // before the warning is shown. Stop and any automatic resume share the queue.
+    session.source.pause()
+    this.setState('recovering')
+    console.warn('[Recording] Capture paused to recover from an audio gap', {
+      recordingId: session.id,
+      audioGapMs: Math.round(gap * 1000),
+    })
+    session.recoveryTimer = setTimeout(() => {
+      void this.enqueue(() => {
+        if (
+          !this.disposed &&
+          this.session === session &&
+          this.state === 'recovering'
+        ) {
+          this.resumeSession(session)
+        }
+      })
+    }, CAPTURE_RECOVERY_PAUSE_MS)
   }
 
   async pause() {
@@ -552,17 +583,19 @@ export class RecorderManager {
   async resume() {
     await this.enqueue(async () => {
       if (!this.session || this.state !== 'paused') return
-      // Start a new watchdog window so time spent paused does not count as lag.
-      this.session.resumedAt = performance.now()
-      this.session.lastFlush = this.session.resumedAt
-      this.session.lastEncodedProgress = this.session.resumedAt
-      playSound('start')
-      this.session.source.resume()
-      console.info('[Recording] Capture resumed', {
-        recordingId: this.session.id,
-      })
-      this.setState('recording')
+      this.resumeSession(this.session)
     })
+  }
+
+  private resumeSession(session: Session) {
+    // Start a new watchdog window so time spent paused does not count as lag.
+    session.resumedAt = performance.now()
+    session.lastFlush = session.resumedAt
+    session.lastEncodedProgress = session.resumedAt
+    playSound('start')
+    session.source.resume()
+    console.info('[Recording] Capture resumed', { recordingId: session.id })
+    this.setState('recording')
   }
 
   /**
@@ -577,7 +610,7 @@ export class RecorderManager {
       session === this.session &&
       request === this.switchRequest &&
       !this.disposed &&
-      (this.state === 'recording' || this.state === 'paused')
+      isRecordingSessionActive(this.state)
     if (!isCurrent()) return
     const operation = {
       recordingId: session.id,
@@ -631,6 +664,7 @@ export class RecorderManager {
     const wasRecording = this.state === 'recording'
     this.setState('stopping')
     clearInterval(session.monitor)
+    clearTimeout(session.recoveryTimer)
     console.info('[Recording] Saving audio locally', {
       recordingId: session.id,
       interrupted,

@@ -5,9 +5,15 @@ export type RecorderLifecycleState =
   | 'starting'
   | 'recording'
   | 'paused'
+  | 'recovering'
   | 'stopping'
   | 'stopped'
   | 'error'
+
+/** Whether a started session can still be stopped, including during a pause. */
+export function isRecordingSessionActive(state: RecorderLifecycleState) {
+  return state === 'recording' || state === 'paused' || state === 'recovering'
+}
 
 export type StoredRecordingStatus =
   | 'recording'
