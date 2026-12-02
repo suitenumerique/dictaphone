@@ -83,7 +83,9 @@ it('rejects a stalled worker and reports the failure', async () => {
   const { writer, worker, onError } = setup()
   const open = writer.open('recording', 'owner')
   const failed = expect(open).rejects.toThrow('timed out')
-  await vi.advanceTimersByTimeAsync(5000)
+  await vi.advanceTimersByTimeAsync(9999)
+  expect(onError).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
   await failed
   expect(onError).toHaveBeenCalledOnce()
   expect(worker.terminate).toHaveBeenCalledOnce()

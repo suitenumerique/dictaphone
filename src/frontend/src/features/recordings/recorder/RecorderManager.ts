@@ -18,11 +18,14 @@ import { OPUS_BITRATE } from './RecordingStorageMonitor'
 import type { RecorderLifecycleState } from './types'
 
 const SAMPLE_RATE = 48_000
-const STALL_TIMEOUT_MS = 5000
-const FINALIZE_TIMEOUT_MS = 10_000
+const STALL_TIMEOUT_MS = 10_000
+const FIRST_FLUSH_TIMEOUT_MS = 10_000
+// Leave time to drain the encoder as well as close the storage worker.
+const FINALIZE_TIMEOUT_MS = 20_000
 const MONITOR_INTERVAL_MS = 1000
-const MAX_UNFLUSHED_BYTES = 256 * 1024
-const CAPTURE_GAP_SECONDS = 0.25
+const MAX_UNFLUSHED_BYTES = 512 * 1024
+const STARTUP_GAP_TRIM_SECONDS = 0.25
+const MAX_CAPTURE_GAP_SECONDS = 10
 const quality = new Quality({ bitrate: OPUS_BITRATE })
 
 /** Microphone acquisition failed before the audio graph or storage was opened. */
@@ -338,6 +341,7 @@ export class RecorderManager {
         // acknowledges writes separately from flushes, and headers carry no audio.
         const pendingPages: { end: number; seconds: number }[] = []
         let nextSampleAt: number | undefined
+        let startupGapSeconds = 0
         let preSkip = 0
         const fail = (error: Error) => {
           firstFlush.reject(error)
@@ -363,15 +367,23 @@ export class RecorderManager {
             quality,
             transform: {
               process: (sample) => {
-                // Mediabunny can drop input under load and fill timestamp gaps
-                // with silence later. Check the original timestamps first.
-                if (
-                  nextSampleAt !== undefined &&
-                  sample.timestamp - nextSampleAt > CAPTURE_GAP_SECONDS
-                ) {
-                  throw new Error('Audio capture gap exceeded the limit')
+                const gap =
+                  nextSampleAt === undefined
+                    ? 0
+                    : sample.timestamp - nextSampleAt
+                if (session && session.flushedAudioSeconds > 0) {
+                  if (gap > MAX_CAPTURE_GAP_SECONDS) {
+                    throw new Error('Audio capture gap exceeded the limit')
+                  }
+                } else if (gap > STARTUP_GAP_TRIM_SECONDS) {
+                  // Encoder warm-up can drop samples. Close startup gaps so
+                  // silence inserted by Mediabunny cannot trigger first flush.
+                  startupGapSeconds += gap
                 }
                 nextSampleAt = sample.timestamp + sample.duration
+                if (startupGapSeconds > 0) {
+                  sample.setTimestamp(sample.timestamp - startupGapSeconds)
+                }
                 // The destination is mono. Mediabunny's ScriptProcessor path can
                 // duplicate it into two channels, so take one plane if needed.
                 // Its general resampler batches five seconds even at equal rates.
@@ -443,7 +455,8 @@ export class RecorderManager {
         stage = 'first-flush'
         await withTimeout(
           Promise.all([output.start(), firstFlush.promise]),
-          STALL_TIMEOUT_MS,
+          // Give slow devices more time to warm up the encoder and flush audio.
+          FIRST_FLUSH_TIMEOUT_MS,
           'Audio did not reach local storage'
         )
         ensureInputIsLive()
@@ -455,6 +468,7 @@ export class RecorderManager {
         )
         console.info('[Recording] Ogg Opus capture started', {
           recordingId: id,
+          startupGapMs: Math.round(startupGapSeconds * 1000),
         })
         playSound('start')
         this.setState('recording')

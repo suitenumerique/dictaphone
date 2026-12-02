@@ -1,6 +1,6 @@
 import type { StreamTargetChunk } from 'mediabunny'
 
-const WORKER_TIMEOUT_MS = 5000
+const WORKER_TIMEOUT_MS = 10_000
 
 export type WriterRequest =
   | { type: 'open'; id: string; ownerId: string }

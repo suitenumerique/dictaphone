@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { AudioSample } from 'mediabunny'
 import { AudioInputManager } from './AudioInputManager'
 import { MicrophoneUnavailableError, RecorderManager } from './RecorderManager'
 
@@ -10,6 +11,11 @@ const mocks = vi.hoisted(() => ({
   closeSource: vi.fn(),
   resumeContext: vi.fn(async () => {}),
   openWriter: vi.fn(),
+  startOutput: vi.fn(async () => {
+    mocks.writePage()
+    mocks.flush()
+  }),
+  capture: vi.fn<(timestamp: number, duration: number) => number>(),
   encode: ((_seconds: number) => {}) as (seconds: number) => void,
   flush: (() => {}) as () => void,
   writePage: (() => {}) as () => void,
@@ -21,10 +27,12 @@ vi.mock('mediabunny', () => ({
     close = mocks.closeSource
     pause() {}
     resume() {}
-    errorPromise = new Promise(() => {})
+    private error = Promise.withResolvers<never>()
+    errorPromise = this.error.promise
     constructor(
       _track: MediaStreamTrack,
       options: {
+        transform: { process: (sample: AudioSample) => AudioSample }
         onEncodedPacket: (packet: {
           timestamp: number
           duration: number
@@ -33,6 +41,22 @@ vi.mock('mediabunny', () => ({
     ) {
       mocks.encode = (seconds) =>
         options.onEncodedPacket({ timestamp: seconds, duration: 0.02 })
+      mocks.capture.mockImplementation((timestamp, duration) => {
+        const sample = {
+          timestamp,
+          duration,
+          numberOfChannels: 1,
+          setTimestamp(next: number) {
+            this.timestamp = next
+          },
+        }
+        try {
+          return options.transform.process(sample as AudioSample).timestamp
+        } catch (error) {
+          this.error.reject(error)
+          throw error
+        }
+      })
     }
   },
   OggOutputFormat: class {
@@ -53,10 +77,7 @@ vi.mock('mediabunny', () => ({
   StreamTarget: class {},
   Output: class {
     addAudioTrack() {}
-    async start() {
-      mocks.writePage()
-      mocks.flush()
-    }
+    start = mocks.startOutput
     finalize = mocks.finalize
     cancel = mocks.cancel
   },
@@ -297,6 +318,25 @@ it('publishes the finished recording before releasing the capture lock', async (
   }
 })
 
+it('allows a slow finalization to save the complete recording', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const { manager } = await startRecorder()
+  const finalized = Promise.withResolvers<void>()
+  mocks.finalize.mockReturnValueOnce(finalized.promise)
+  const stopped = manager.stop()
+
+  try {
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(manager.getState()).toBe('stopping')
+    finalized.resolve()
+    await expect(stopped).resolves.toBe(true)
+    expect(mocks.cancel).not.toHaveBeenCalled()
+  } finally {
+    finalized.resolve()
+    await manager.dispose()
+  }
+})
+
 it('logs the original interruption error with the recording ID', async () => {
   const { manager } = await startRecorder()
   const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -431,6 +471,71 @@ it('fails startup if the input ends while opening storage', async () => {
   await manager.dispose()
 })
 
+it('closes startup gaps, tolerates short interruptions in capture, and stops on a longer gap', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const { manager, onFinished } = createRecorder()
+  const outputStarted = Promise.withResolvers<void>()
+  mocks.startOutput.mockImplementationOnce(async () => outputStarted.resolve())
+  const started = manager.start('id', 'owner', file.name)
+
+  try {
+    await outputStarted.promise
+    // The encoder has opened, but the writer has yet to flush any audio.
+    expect(mocks.capture(0, 0.02)).toBe(0)
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(mocks.capture(8, 0.02)).toBeCloseTo(0.02)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocks.capture(9, 0.02)).toBeCloseTo(0.04)
+    expect(manager.getState()).toBe('starting')
+
+    mocks.writePage()
+    mocks.flush()
+    await started
+    expect(manager.getState()).toBe('recording')
+    expect(mocks.capture(9.02, 0.02)).toBeCloseTo(0.06)
+    // Keep elapsed time in the file after startup, including a 10-second gap.
+    expect(mocks.capture(19.04, 0.02)).toBeCloseTo(10.08)
+    expect(manager.getState()).toBe('recording')
+    expect(() => mocks.capture(29.08, 0.02)).toThrow(
+      'Audio capture gap exceeded the limit'
+    )
+    await vi.waitFor(() => {
+      expect(manager.getState()).toBe('error')
+      expect(onFinished).toHaveBeenCalledWith(
+        'id',
+        { file, durationMs: 1000 },
+        true
+      )
+    })
+  } finally {
+    if (manager.getState() === 'starting') {
+      mocks.writePage()
+      mocks.flush()
+    }
+    await started.catch(() => undefined)
+    await manager.dispose()
+  }
+})
+
+it('releases the microphone and returns to idle when the first audio flush takes 10 seconds', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const { manager, track } = createRecorder()
+  const outputStarted = Promise.withResolvers<void>()
+  mocks.startOutput.mockImplementationOnce(async () => outputStarted.resolve())
+  const rejected = expect(
+    manager.start('id', 'owner', file.name)
+  ).rejects.toThrow('Audio did not reach local storage')
+
+  await outputStarted.promise
+  await vi.advanceTimersByTimeAsync(9999)
+  expect(manager.getState()).toBe('starting')
+  await vi.advanceTimersByTimeAsync(1)
+  await rejected
+  expect(track.stop).toHaveBeenCalledOnce()
+  expect(manager.getState()).toBe('idle')
+  await manager.dispose()
+})
+
 it('keeps recording while encoding and flushes progress on a lagging timeline', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
   const { manager } = await startRecorder()
@@ -441,7 +546,9 @@ it('keeps recording while encoding and flushes progress on a lagging timeline', 
       await vi.advanceTimersByTimeAsync(1000)
     }
     expect(manager.getState()).toBe('recording')
-    await vi.advanceTimersByTimeAsync(6000)
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(manager.getState()).toBe('recording')
+    await vi.advanceTimersByTimeAsync(1000)
     expect(manager.getState()).toBe('error')
   } finally {
     await manager.dispose()
@@ -456,13 +563,13 @@ it('starts the muted-input timeout at resume when the input muted during pause',
     track.onmute?.()
     await vi.advanceTimersByTimeAsync(10_000)
     await manager.resume()
-    for (let second = 0; second < 5; second++) {
+    for (let second = 0; second < 10; second++) {
       mocks.encode(second)
       mocks.flush()
       await vi.advanceTimersByTimeAsync(1000)
     }
     expect(manager.getState()).toBe('recording')
-    mocks.encode(5)
+    mocks.encode(10)
     mocks.flush()
     await vi.advanceTimersByTimeAsync(1000)
     expect(manager.getState()).toBe('error')
