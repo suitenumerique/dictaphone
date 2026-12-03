@@ -33,7 +33,9 @@ RUN set -e && \
 FROM nginx/nginx-unprivileged:alpine3.24 AS frontend-production
 
 USER root
-RUN apk update && apk upgrade libssl3 \
+# Require the Alpine 3.24 fix for CVE-2026-140044.
+RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r32' \
+    && apk update && apk upgrade libssl3 \
     libcrypto3 \
     libxml2>=2.12.7-r2 \
     libxslt>=1.1.39-r2 \
