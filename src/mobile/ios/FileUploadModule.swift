@@ -67,7 +67,9 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
     init(from decoder: Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
       uploadId = try container.decode(String.self, forKey: .uploadId)
-      filePath = try container.decode(String.self, forKey: .filePath)
+      filePath = FileUploadModule.storedRecordingPath(
+        try container.decode(String.self, forKey: .filePath)
+      )
       url = try container.decode(String.self, forKey: .url)
       contentType = try container.decode(String.self, forKey: .contentType)
       // Uploads persisted before ACLs became configurable were signed with private ACL.
@@ -159,9 +161,8 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
                         resolver: @escaping RCTPromiseResolveBlock,
                         rejecter: @escaping RCTPromiseRejectBlock) {
 
-    let normalizedPath = normalizePath(filePath)
-    let fileUrl = URL(fileURLWithPath: normalizedPath)
-    guard FileManager.default.fileExists(atPath: fileUrl.path),
+    guard let fileUrl = recordingFileURL(filePath),
+          FileManager.default.fileExists(atPath: fileUrl.path),
           let requestUrl = URL(string: url) else {
       rejecter("INVALID_URL", "Invalid file or request URL", nil)
       return
@@ -188,7 +189,7 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
     task.taskDescription = uploadId
     let uploadState = UploadState(
       uploadId: uploadId,
-      filePath: normalizedPath,
+      filePath: Self.storedRecordingPath(filePath),
       url: url,
       contentType: contentType,
       acl: acl,
@@ -244,8 +245,8 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
     state.wifiOnly = wifiOnly
     saveState(state)
 
-    let fileUrl = URL(fileURLWithPath: state.filePath)
-    guard FileManager.default.fileExists(atPath: fileUrl.path) else {
+    guard let fileUrl = recordingFileURL(state.filePath),
+          FileManager.default.fileExists(atPath: fileUrl.path) else {
       markFailed(uploadId, "Upload file does not exist")
       resolver(nil)
       return
@@ -389,10 +390,8 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
                             fileName: String,
                             resolver: @escaping RCTPromiseResolveBlock,
                             rejecter: @escaping RCTPromiseRejectBlock) {
-    let normalizedPath = normalizePath(filePath)
-    let sourceUrl = URL(fileURLWithPath: normalizedPath)
-
-    guard FileManager.default.fileExists(atPath: sourceUrl.path) else {
+    guard let sourceUrl = recordingFileURL(filePath),
+          FileManager.default.fileExists(atPath: sourceUrl.path) else {
       rejecter("FILE_NOT_FOUND", "Recording file does not exist", nil)
       return
     }
@@ -446,16 +445,16 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
   @objc func deleteLocalFile(_ filePath: String,
                              resolver: @escaping RCTPromiseResolveBlock,
                              rejecter: @escaping RCTPromiseRejectBlock) {
-    let normalizedPath = normalizePath(filePath)
     let fileManager = FileManager.default
 
-    guard fileManager.fileExists(atPath: normalizedPath) else {
+    guard let fileUrl = recordingFileURL(filePath),
+          fileManager.fileExists(atPath: fileUrl.path) else {
       resolver(nil)
       return
     }
 
     do {
-      try fileManager.removeItem(atPath: normalizedPath)
+      try fileManager.removeItem(at: fileUrl)
       resolver(nil)
     } catch {
       rejecter("DELETE_ERROR", "Unable to delete local file", error)
@@ -465,9 +464,9 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
   @objc func localFileExists(_ filePath: String,
                              resolver: @escaping RCTPromiseResolveBlock,
                              rejecter: @escaping RCTPromiseRejectBlock) {
-    let normalizedPath = normalizePath(filePath)
-    let fileExists = FileManager.default.fileExists(atPath: normalizedPath)
-    resolver(fileExists)
+    resolver(recordingFileURL(filePath).map {
+      FileManager.default.fileExists(atPath: $0.path)
+    } ?? false)
   }
 
   @objc func listDocumentM4AFiles(_ resolver: @escaping RCTPromiseResolveBlock,
@@ -562,7 +561,7 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
       if let parsedUrl = URL(string: sourceUri), parsedUrl.scheme != nil {
         sourceUrl = parsedUrl
       } else {
-        sourceUrl = URL(fileURLWithPath: self.normalizePath(sourceUri))
+        sourceUrl = URL(fileURLWithPath: Self.fileSystemPath(sourceUri))
       }
 
       let didStartAccessing = sourceUrl.startAccessingSecurityScopedResource()
@@ -807,7 +806,8 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
   }
 
   private func makeUploadTask(from state: UploadState) -> URLSessionUploadTask? {
-    guard let requestUrl = URL(string: state.url) else {
+    guard let requestUrl = URL(string: state.url),
+          let fileUrl = recordingFileURL(state.filePath) else {
       return nil
     }
 
@@ -821,7 +821,7 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
 
     let task = session.uploadTask(
       with: request,
-      fromFile: URL(fileURLWithPath: state.filePath)
+      fromFile: fileUrl
     )
     task.taskDescription = state.uploadId
     return task
@@ -978,8 +978,34 @@ class FileUploadModule: RCTEventEmitter, URLSessionTaskDelegate, URLSessionDeleg
     )
   }
 
-  private func normalizePath(_ path: String) -> String {
+  /// Strip the container prefix from legacy recording paths, including native
+  /// upload checkpoints that may be read before JavaScript starts.
+  private static func storedRecordingPath(_ path: String) -> String {
+    fileSystemPath(path).replacingOccurrences(
+      of: #"^/.*/Containers/Data/Application/[0-9a-fA-F-]{36}/Documents/"#,
+      with: "",
+      options: .regularExpression
+    )
+  }
+
+  private static func fileSystemPath(_ path: String) -> String {
     path.hasPrefix("file://") ? String(path.dropFirst("file://".count)) : path
+  }
+
+  /// Resolve paths against the current Documents directory at the point of use.
+  /// Recorder segments also pass through this module as absolute paths.
+  private func recordingFileURL(_ path: String) -> URL? {
+    let storedPath = Self.storedRecordingPath(path)
+    if storedPath.hasPrefix("/") {
+      return URL(fileURLWithPath: storedPath)
+    }
+
+    guard !storedPath.isEmpty,
+          !storedPath.split(separator: "/").contains(".."),
+          let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+      return nil
+    }
+    return documents.appendingPathComponent(storedPath, isDirectory: false)
   }
 
   private func sanitizeFileName(_ fileName: String) -> String {

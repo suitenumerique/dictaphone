@@ -30,6 +30,7 @@ data class NativeUploadState(
 
 class UploadStateStore(context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    private val recordingPaths = RecordingFilePaths(context)
 
     @Synchronized
     fun get(uploadId: String): NativeUploadState? = all().firstOrNull { it.uploadId == uploadId }
@@ -51,7 +52,7 @@ class UploadStateStore(context: Context) {
                 add(
                     NativeUploadState(
                         uploadId = uploadId,
-                        filePath = item.optString("filePath"),
+                        filePath = recordingPaths.forStorage(item.optString("filePath")),
                         url = item.optString("url"),
                         contentType = item.optString("contentType"),
                         acl = when {

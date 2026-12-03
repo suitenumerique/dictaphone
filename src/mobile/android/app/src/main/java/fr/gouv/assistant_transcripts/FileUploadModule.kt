@@ -36,6 +36,7 @@ class FileUploadModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
     private val listenerCount = AtomicInteger(0)
     private val uploadStateStore = UploadStateStore(reactContext)
+    private val recordingPaths = RecordingFilePaths(reactContext)
     private val waiters = mutableMapOf<String, MutableList<Promise>>()
 
     init {
@@ -48,6 +49,11 @@ class FileUploadModule(reactContext: ReactApplicationContext) :
     }
 
     override fun getName() = "FileUploadModule"
+
+    // The recordings store must convert paths before synchronous hydration
+    // publishes the state and the missing-file check starts.
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    fun getStoredRecordingPath(path: String): String = recordingPaths.forStorage(path)
 
     @ReactMethod
     fun addListener(eventName: String) {
@@ -72,8 +78,8 @@ class FileUploadModule(reactContext: ReactApplicationContext) :
         notificationStrings: ReadableMap,
         promise: Promise
     ) {
-        val file = File(normalizePath(filePath))
-        if (!file.exists() || !file.isFile) {
+        val file = recordingPaths.resolve(filePath)
+        if (file == null || !file.isFile) {
             promise.reject("FILE_NOT_FOUND", "Upload file does not exist")
             return
         }
@@ -82,7 +88,7 @@ class FileUploadModule(reactContext: ReactApplicationContext) :
         uploadStateStore.put(
             NativeUploadState(
                 uploadId = uploadId,
-                filePath = file.absolutePath,
+                filePath = recordingPaths.forStorage(filePath),
                 url = url,
                 contentType = contentType,
                 acl = acl,
@@ -268,8 +274,8 @@ class FileUploadModule(reactContext: ReactApplicationContext) :
     fun shareAudioFile(filePath: String, fileName: String, promise: Promise) {
         thread {
             try {
-                val sourceFile = File(normalizePath(filePath))
-                if (!sourceFile.exists() || !sourceFile.isFile) {
+                val sourceFile = recordingPaths.resolve(filePath)
+                if (sourceFile == null || !sourceFile.isFile) {
                     promise.reject("FILE_NOT_FOUND", "Recording file does not exist")
                     return@thread
                 }
@@ -313,8 +319,8 @@ class FileUploadModule(reactContext: ReactApplicationContext) :
     fun deleteLocalFile(filePath: String, promise: Promise) {
         thread {
             try {
-                val file = File(normalizePath(filePath))
-                if (!file.exists()) {
+                val file = recordingPaths.resolve(filePath)
+                if (file == null || !file.exists()) {
                     promise.resolve(null)
                     return@thread
                 }
@@ -334,8 +340,7 @@ class FileUploadModule(reactContext: ReactApplicationContext) :
     fun localFileExists(filePath: String, promise: Promise) {
         thread {
             try {
-                val file = File(normalizePath(filePath))
-                promise.resolve(file.exists() && file.isFile)
+                promise.resolve(recordingPaths.resolve(filePath)?.isFile == true)
             } catch (e: Exception) {
                 promise.reject("FILE_EXISTS_ERROR", e.message, e)
             }
@@ -866,10 +871,5 @@ class FileUploadModule(reactContext: ReactApplicationContext) :
                 extractor.release()
             } catch (_: Exception) {}
         }
-    }
-
-    private fun normalizePath(path: String): String {
-        val prefix = "file://"
-        return if (path.startsWith(prefix)) path.removePrefix(prefix) else path
     }
 }

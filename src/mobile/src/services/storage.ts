@@ -19,6 +19,7 @@ import { useUserStore } from '@/services/userStore'
 import {
   deleteLocalRecordingFile,
   getFileName,
+  getStoredAndroidRecordingPath,
   listDocumentM4AFiles,
   LocalDocumentM4AFile,
   localRecordingFileExists,
@@ -31,7 +32,7 @@ import {
 } from '@/features/recordings/utils/concatSubAudioFiles'
 import uuid from 'react-native-uuid'
 import { wait } from '@/utils/wait'
-import { AppState } from 'react-native'
+import { AppState, Platform } from 'react-native'
 import {
   clearUpload,
   getUploadStatuses,
@@ -55,6 +56,24 @@ const defaultSettings: AppSettings = {
 }
 
 const recordingListSchema = z.array(recordingSchema)
+
+const withStableRecordingPath = (recording: LocalRecording): LocalRecording => {
+  if (Platform.OS === 'android') {
+    return {
+      ...recording,
+      filePath: getStoredAndroidRecordingPath(recording.filePath),
+    }
+  }
+  if (Platform.OS !== 'ios') return recording
+
+  // iOS moves Documents to a new container during updates. Keep the entire
+  // path below Documents so recordings and imports keep their original folder.
+  const filePath = recording.filePath.replace(
+    /^(?:file:\/\/)?\/.*\/Containers\/Data\/Application\/[\da-f-]{36}\/Documents\//i,
+    ''
+  )
+  return { ...recording, filePath }
+}
 
 const removeMissingLocalRecordingsAfterHydration = async (
   recordings: LocalRecording[]
@@ -459,7 +478,9 @@ export const useRecordingsStore = create<RecordingsStore>()(
       missingFilesPending: null,
       recoverFilesStatus: { status: 'to_run' },
       addRecording: (recording) =>
-        set((state) => ({ recordings: [recording, ...state.recordings] })),
+        set((state) => ({
+          recordings: [withStableRecordingPath(recording), ...state.recordings],
+        })),
       deleteRecording: async (recordingId) => {
         const recording = get().recordings.find(
           (item) => item.id === recordingId
@@ -507,7 +528,9 @@ export const useRecordingsStore = create<RecordingsStore>()(
         return {
           ...mergedState,
           recordings: parsed.success
-            ? parsed.data.map(restoreUploadAfterRestart)
+            ? parsed.data.map((recording) =>
+                restoreUploadAfterRestart(withStableRecordingPath(recording))
+              )
             : [],
           recoverFilesStatus: { status: 'to_run' },
           hasHydrated: true,

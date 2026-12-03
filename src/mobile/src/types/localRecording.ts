@@ -13,6 +13,7 @@ export const uploadingStatusSchema = z.enum([
 export const recordingSchema = z.object({
   created_at: z.string(),
   duration_seconds: z.number().nonnegative(),
+  // App-private paths are relative to Documents on iOS and filesDir on Android.
   filePath: z.string(),
   id: z.string(),
   title: z.string(),
