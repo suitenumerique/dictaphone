@@ -3,6 +3,7 @@ import {
   LanguagePicker,
   UserMenu,
 } from '@gouvfr-lasuite/ui-components'
+import { useConfig } from '@/api/useConfig'
 import { useCallback, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useUser } from '@/features/auth/api/useUser'
@@ -23,6 +24,11 @@ export const LANGUAGES = [
     label: 'English',
     shortLabel: 'EN',
     value: 'en-us',
+  },
+  {
+    label: 'Nederlands',
+    shortLabel: 'NL',
+    value: 'nl-nl',
   },
 ] as const
 
@@ -82,14 +88,17 @@ export const LanguagePickerSyncedBackend = () => {
 
 export const HeaderRight = () => {
   const { logout, user } = useUser()
+  const { data: config } = useConfig()
 
   return (
     <>
-      <LaGaufreV2
-        apiUrl={'https://lasuite.numerique.gouv.fr/api/services'}
-        // The show more btn is buggy
-        showMoreLimit={9}
-      />
+      {config && (
+        <LaGaufreV2
+          apiUrl={config.gaufre_api_url}
+          // The show more btn is buggy
+          showMoreLimit={9}
+        />
+      )}
       <UserMenu
         actions={<LanguagePickerSyncedBackend />}
         user={
