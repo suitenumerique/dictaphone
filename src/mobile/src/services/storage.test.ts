@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: vi.fn() },
+  Platform: { OS: 'android' },
 }))
 vi.mock('@react-native-community/netinfo', () => ({
   default: {
@@ -50,6 +51,7 @@ vi.mock('@/services/userStore', () => ({
   useUserStore: create(() => ({ user: { id: 'user' }, authExpired: false })),
 }))
 vi.mock('@/utils/localRecordingFile', () => ({
+  getStoredAndroidRecordingPath: (path: string) => path,
   deleteLocalRecordingFile: vi.fn().mockResolvedValue(undefined),
   localRecordingFileExists: async () => true,
   listDocumentM4AFiles: async () => [],

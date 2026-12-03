@@ -50,6 +50,7 @@ vi.mock('@react-native-community/netinfo', () => ({
 }))
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: vi.fn() },
+  Platform: { OS: 'android' },
 }))
 vi.mock('@/features/files/api/createFile', () => ({
   createFile: mocks.createFile,
@@ -63,6 +64,7 @@ vi.mock('@/utils/fileUpload', () => ({
   setFileUploadAppActive: vi.fn(),
 }))
 vi.mock('@/utils/localRecordingFile', () => ({
+  getStoredAndroidRecordingPath: (path: string) => path,
   getFileName: (path: string) => path.split('/').pop() ?? path,
   deleteLocalRecordingFile: mocks.deleteLocalRecordingFile,
   listDocumentM4AFiles: async () => [],

@@ -10,11 +10,16 @@ export type LocalDocumentM4AFile = {
 
 const { FileUploadModule } = NativeModules as {
   FileUploadModule?: {
+    getStoredRecordingPath?: (filePath: string) => string
     deleteLocalFile?: (filePath: string) => Promise<void>
     localFileExists?: (filePath: string) => Promise<boolean>
     listDocumentM4AFiles?: () => Promise<LocalDocumentM4AFile[]>
   }
 }
+
+/** Converts Android app-private paths to paths relative to filesDir for storage. */
+export const getStoredAndroidRecordingPath = (filePath: string): string =>
+  FileUploadModule?.getStoredRecordingPath?.(filePath) ?? filePath
 
 export const localRecordingFileExists = async (
   filePath: string
