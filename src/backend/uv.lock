@@ -574,7 +574,7 @@ wheels = [
 
 [[package]]
 name = "dictaphone"
-version = "0.18.7"
+version = "0.18.8"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
