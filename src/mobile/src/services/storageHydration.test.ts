@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LocalRecording } from '@/types/localRecording'
 
 const mocks = vi.hoisted(() => ({
   createFile: vi.fn(),
   finalizeFileUpload: vi.fn(),
+  getStoredRecordingPath: vi.fn((path: string) => path),
   getUploadStatuses: vi.fn(),
   clearUpload: vi.fn(),
   deleteLocalRecordingFile: vi.fn(),
   markUploadFinalized: vi.fn(),
+  platform: { OS: 'android' },
   values: new Map<string, string>(),
   localRecordingFileExists: vi.fn(),
   readError: false,
@@ -34,6 +37,15 @@ vi.mock('@react-native-community/netinfo', () => ({
 }))
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: vi.fn() },
+  NativeModules: {
+    FileUploadModule: {
+      getStoredRecordingPath: mocks.getStoredRecordingPath,
+      deleteLocalFile: mocks.deleteLocalRecordingFile,
+      listDocumentM4AFiles: async () => [],
+      localFileExists: mocks.localRecordingFileExists,
+    },
+  },
+  Platform: mocks.platform,
 }))
 vi.mock('@/features/files/api/createFile', () => ({
   createFile: mocks.createFile,
@@ -45,12 +57,6 @@ vi.mock('@/utils/fileUpload', () => ({
   markUploadFinalized: mocks.markUploadFinalized,
   requestUploadNotificationPermission: async () => {},
   setFileUploadAppActive: vi.fn(),
-}))
-vi.mock('@/utils/localRecordingFile', () => ({
-  getFileName: (path: string) => path.split('/').pop() ?? path,
-  deleteLocalRecordingFile: mocks.deleteLocalRecordingFile,
-  listDocumentM4AFiles: async () => [],
-  localRecordingFileExists: mocks.localRecordingFileExists,
 }))
 vi.mock('@/features/recordings/utils/concatSubAudioFiles', () => ({
   FILENAME_PREFIX_SEPARATOR: '__',
@@ -76,7 +82,7 @@ const recording = {
   uploadBlockedReason: 'transient',
   fileId: 'old-file',
   uploadId: 'old-upload',
-}
+} satisfies LocalRecording
 
 describe('synchronous store initialization', () => {
   beforeEach(() => {
@@ -84,6 +90,9 @@ describe('synchronous store initialization', () => {
     vi.clearAllMocks()
     mocks.values.clear()
     mocks.readError = false
+    mocks.platform.OS = 'android'
+    mocks.getStoredRecordingPath.mockReset()
+    mocks.deleteLocalRecordingFile.mockResolvedValue(undefined)
     mocks.localRecordingFileExists.mockResolvedValue(true)
   })
 
@@ -117,6 +126,114 @@ describe('synchronous store initialization', () => {
       recording.filePath
     )
   })
+
+  it.each([
+    [
+      'ios',
+      '/var/mobile/Containers/Data/Application/01234567-89AB-CDEF-0123-456789ABCDEF/Documents',
+    ],
+    [
+      'android',
+      '/mnt/expand/volume-id/user/10/fr.gouv.assistant_transcripts/files',
+    ],
+  ])(
+    'finalizes the existing %s upload after app storage moves',
+    async (platform, oldDirectory) => {
+      mocks.platform.OS = platform
+      const relativePath = 'Assistant Transcripts/audio-concat.m4a'
+      const oldPath = `${oldDirectory}/${relativePath}`
+      mocks.getStoredRecordingPath.mockImplementation((path) =>
+        path === oldPath ? relativePath : path
+      )
+      mocks.values.set(
+        'recordings',
+        JSON.stringify({
+          version: 1,
+          state: {
+            recordings: [{ ...recording, filePath: oldPath }],
+          },
+        })
+      )
+      mocks.localRecordingFileExists.mockImplementation(
+        async (path) => path === relativePath
+      )
+      mocks.getUploadStatuses.mockResolvedValue([
+        { uploadId: recording.uploadId, status: 'uploadedAwaitingFinalize' },
+      ])
+
+      const { startRecordingsUploadManager, useRecordingsStore } =
+        await import('./storage')
+      expect(mocks.localRecordingFileExists).toHaveBeenCalledExactlyOnceWith(
+        relativePath
+      )
+      expect(useRecordingsStore.getState().recordings).toMatchObject([
+        {
+          ...recording,
+          filePath: relativePath,
+          uploadingStatus: 'uploading',
+          uploadAttemptCount: 0,
+          uploadBlockedReason: undefined,
+        },
+      ])
+      expect(mocks.deleteLocalRecordingFile).not.toHaveBeenCalled()
+
+      const { useUserStore } = await import('./userStore')
+      useUserStore.getState().setCachedUser({
+        id: 'user',
+        email: 'user@example.com',
+        full_name: 'Mobile User',
+        language: 'fr-fr',
+        timezone: 'Europe/Paris',
+      })
+      startRecordingsUploadManager()
+      await vi.waitFor(() =>
+        expect(useRecordingsStore.getState().recordings).toEqual([])
+      )
+      expect(mocks.markUploadFinalized).toHaveBeenCalledWith(recording.uploadId)
+      expect(mocks.finalizeFileUpload).toHaveBeenCalledExactlyOnceWith(
+        recording.fileId
+      )
+      expect(mocks.createFile).not.toHaveBeenCalled()
+      expect(mocks.deleteLocalRecordingFile).toHaveBeenCalledExactlyOnceWith(
+        relativePath
+      )
+    }
+  )
+
+  it.each([
+    [
+      'ios',
+      '/private/var/mobile/Containers/Data/Application/12345678-9ABC-DEF0-1234-56789ABCDEF0/Documents',
+    ],
+    ['android', '/data/user/10/fr.gouv.assistant_transcripts/files'],
+  ])(
+    'persists new %s recordings and imports relative to app storage',
+    async (platform, directory) => {
+      mocks.platform.OS = platform
+      mocks.getStoredRecordingPath.mockImplementation((path) =>
+        path.slice(directory.length + 1)
+      )
+      const { useRecordingsStore } = await import('./storage')
+      const importedPath = 'Assistant Transcripts/Imported/Original audio.mp3'
+      const recordedPath = 'Transcripts/audio-concat.m4a'
+      useRecordingsStore.getState().addRecording({
+        ...recording,
+        source: 'mobile_file_upload',
+        filePath: `${directory}/${importedPath}`,
+      })
+      useRecordingsStore.getState().addRecording({
+        ...recording,
+        id: 'new-recording',
+        filePath: `${directory}/${recordedPath}`,
+      })
+
+      const stored = JSON.parse(mocks.values.get('recordings')!)
+      expect(stored.state.recordings).toMatchObject([
+        { filePath: recordedPath },
+        { filePath: importedPath, source: 'mobile_file_upload' },
+      ])
+    }
+  )
 
   it('loads and rewrites the existing version-1 format without losing recording metadata', async () => {
     // Older entries predate the optional language, upload and retry fields.

@@ -40,8 +40,8 @@ class FileUploadWorker(
             return Result.success()
         }
 
-        val file = File(state.filePath)
-        if (!file.exists() || !file.isFile) {
+        val file = RecordingFilePaths(applicationContext).resolve(state.filePath)
+        if (file == null || !file.isFile) {
             return fail(uploadId, "Upload file does not exist")
         }
 
