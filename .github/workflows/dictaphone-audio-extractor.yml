@@ -67,7 +67,8 @@ jobs:
             --env S3_ENDPOINT_URL \
             --volume "$PWD:/app" --workdir /app \
             alpine:edge sh -ec '
-              apk add --no-cache coreutils python3 uv "ffmpeg=9.1-r0" opus-tools
+              # Git is needed until django-lasuite ships the audit logging API.
+              apk add --no-cache coreutils git python3 uv "ffmpeg=9.1-r0" opus-tools
               ffmpeg -version
               ffprobe -version
               uv sync --locked --all-groups
