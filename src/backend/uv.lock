@@ -650,7 +650,7 @@ requires-dist = [
     { name = "django-countries", specifier = "==9.1.0" },
     { name = "django-extensions", marker = "extra == 'dev'", specifier = "==4.1" },
     { name = "django-filter", specifier = "==26.1" },
-    { name = "django-lasuite", extras = ["all"], specifier = "==1.2.1" },
+    { name = "django-lasuite", extras = ["all"], specifier = "==1.3.0" },
     { name = "django-parler", specifier = "==2.4" },
     { name = "django-pydantic-field", specifier = "==0.5.4" },
     { name = "django-redis", specifier = "==7.0.0" },
@@ -813,14 +813,14 @@ wheels = [
 
 [[package]]
 name = "django-lasuite"
-version = "1.2.1"
+version = "1.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/df/af/2e4ffd042598926cd9cf54cb40b57de3ec881530c3db61c3597a7edf924a/django_lasuite-1.2.1.tar.gz", hash = "sha256:1a16b0204be520bf139981f10e14847b893da958db7db1c450cd3b202bf4994b", size = 50918, upload-time = "2026-11-28T18:50:06.03Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/26/86/cc4563f8552cfd7c9e8e6e5e3134cf8e5a8be7c7ba5027c6dd9ebb7b77ce/django_lasuite-1.3.0.tar.gz", hash = "sha256:7927de4575338258ffd640f3153b301c66593c79cc6af3d221c93ce684ca99b0", size = 72264, upload-time = "2026-12-11T11:48:07.844Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a3/78/66291a989bf59652ac1c650bc369847cc886ed91cfccd12757d03de31301/django_lasuite-1.2.1-py3-none-any.whl", hash = "sha256:db94dada6705f6981e4a014922fe4288026a01f65b0ebda7b0e43121d191e97c", size = 75075, upload-time = "2026-11-28T18:50:04.536Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/4a/2d63c07998897b97b304012ef2e35a92d072763a63b89357b43ee32fef3e/django_lasuite-1.3.0-py3-none-any.whl", hash = "sha256:5894fe68ea2e81e8f1d81aa02dffd9fe186de548f9bcb2d42595bcd10d4bb220", size = 105593, upload-time = "2026-12-11T11:48:06.629Z" },
 ]
 
 [package.optional-dependencies]
@@ -829,6 +829,7 @@ all = [
     { name = "cryptography" },
     { name = "django-configurations" },
     { name = "djangorestframework" },
+    { name = "dockerflow" },
     { name = "joserfc" },
     { name = "mozilla-django-oidc" },
     { name = "pyjwt" },
