@@ -9,6 +9,7 @@ from django.core.management import call_command
 from django.utils import timezone
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core import factories, models
 from core.tasks.file import process_original_file_data_deletion
@@ -42,11 +43,30 @@ def test_delete_original_files_data_success(settings):
         )
 
     out = StringIO()
-    with patch(
-        "core.management.commands.delete_original_files_data.process_original_file_data_deletion.delay",  # pylint:disable=line-too-long
-        side_effect=process_original_file_data_deletion,
+    with (
+        capture_audit() as events,
+        patch.object(
+            process_original_file_data_deletion,
+            "delay",
+            side_effect=process_original_file_data_deletion,
+        ),
     ):
         call_command("delete_original_files_data", stdout=out)
+
+    [schedule] = find_events(events, "file.purge.schedule")
+    [run] = find_events(events, "management.command")
+    assert (
+        schedule["message"]
+        == f"Original data for file {delete_file.pk} queued for deletion."
+    )
+    assert schedule["entity"]["target"]["id"] == str(delete_file.pk)
+    assert (
+        schedule["lasuite"]["details"]["run_id"] == run["lasuite"]["details"]["run_id"]
+    )
+    assert {
+        event["entity"]["target"]["id"]
+        for event in find_events(events, "file.retention.pending")
+    } == {str(pending_file.pk), str(delete_file.pk)}
 
     recent_file.refresh_from_db()
     pending_file.refresh_from_db()
@@ -93,3 +113,30 @@ def test_delete_original_files_data_ignores_hard_deleted_files(settings):
     assert file.lifecycle_state == models.FileLifecycleStateChoices.ACTIVE
     assert mock_delay.call_count == 0
     assert out.getvalue().strip().endswith("queued deletion for 0 file(s).")
+
+
+def test_delete_original_files_data_audits_failed_enqueue():
+    """Keep the affected file visible when the broker rejects scheduling."""
+    file = factories.FileFactory()
+    expired = timezone.now() - timedelta(days=1)
+    models.File.objects.filter(pk=file.pk).update(
+        original_file_data_delete_at=expired,
+        original_file_data_delete_at_with_grace_period=expired,
+    )
+    with (
+        capture_audit() as events,
+        patch.object(
+            process_original_file_data_deletion,
+            "delay",
+            side_effect=OSError("private broker details"),
+        ),
+        pytest.raises(OSError),
+    ):
+        call_command("delete_original_files_data")
+    [schedule] = find_events(events, "file.purge.schedule")
+    [run] = find_events(events, "management.command")
+    assert schedule["entity"]["target"]["id"] == str(file.pk)
+    assert schedule["event"]["outcome"] == "failure"
+    assert schedule["error"] == {"type": "OSError"}
+    assert run["lasuite"]["details"]["queued"] == 0
+    assert "private broker details" not in str(events)

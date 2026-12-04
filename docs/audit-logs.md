@@ -19,7 +19,7 @@ request.
   `url.path`. The path excludes the query string. Look for an outcome reason in
   `event.reason`, a safe error code or type in `error.message` or `error.type`,
   and operation-specific fields under `lasuite.details`. `event.duration`,
-  when present, is elapsed nanoseconds. Request events use automatic timing.
+  when present, is elapsed nanoseconds. Request and management command events use automatic timing; background events report operation duration.
 - **File and actor.** File-scoped events carry the file UUID in
   `entity.target.id` and available file metadata in `entity.target.raw`
   (`filename`, `size`, `mimetype`). When an account is known, look for `user.id`
@@ -91,8 +91,12 @@ Admin logout records `session`.
 | `file.upload.finalize` | `POST /files/{id}/upload-ended/` attempts to finalize the upload. | `success` (`200`) when the backend marks the file ready and starts the audio extraction workflow. | `denied` for authorization or quota rejection. `failure` for an invalid upload state, missing temporary upload, rejected file, or other error. Size and type rejections use `error.message` values `file_size_exceeded` and `file_type_not_allowed`. |
 | `file.rename` | A file update changes the displayed title. | `success` with the old and new titles in `filename.from` and `filename.to` under `lasuite.details`. | No failure event. Updates that leave the title unchanged emit no rename event. |
 | `file.soft_delete` | `DELETE /files/{id}/` requests that a file be moved to the trash. | `success` (`204`) when the backend moves the file to the trash. | `denied` or `failure` follows the API response status. |
-| `file.hard_delete` | `DELETE /files/{id}/hard-delete/` requests permanent deletion. | `success` (`204`) when the backend marks the file for permanent deletion and queues storage cleanup. | `denied` or `failure` follows the API response status. |
+| `file.hard_delete` | `DELETE /files/{id}/hard-delete/` requests permanent deletion. | `success` (`204`) when the backend marks the file for permanent deletion and queues storage cleanup. Use `file.purge` with the same file ID to verify completion. | `denied` or `failure` follows the API response status. |
 | `file.restore` | `POST /files/{id}/restore/` requests that a file be taken out of the trash. | `success` (`200`) when the backend restores the file. | `denied` or `failure` follows the API response status. |
+| `file.retention.pending` | A retention command moves a file into a pending cleanup state. | `success` after the transition commits. Details include the new `state` and the retention `policy`. | A transition error appears in the `management.command` outcome. |
+| `file.purge.schedule` | A retention command attempts to queue deletion for a file, including retries for files already marked for deletion. | `success` when the queue accepts the task. The event includes elapsed enqueue time. The message names the file and says whether the task covers original data or the whole file. Details include `scope`, the command `run_id`, and the `policy` when the command applied one. | `failure` identifies the same file, records the exception class in `error.type`, and includes elapsed enqueue time. |
+| `storage.object.delete` | A cleanup path attempts to delete a tracked storage object. | `success` after committing cleanup of the object, including when it is already absent from storage. Both outcomes include elapsed deletion time. | `failure` for storage errors, with the exception class in `error.type`. Both outcomes carry `object_id` and `object_kind`; these also identify the objects removed by original-media-only cleanup. |
+| `file.purge` | The backend permanently removes the file record after all tracked storage objects are cleaned up. | `success` after the transaction commits, with elapsed database cleanup time. | Use the per-object events to identify failures that prevent completion. |
 | `file.media.authorize` | The media proxy calls `GET /files/media-auth/` to authorize playback or download, including byte-range requests. | `success` (`200` for the authorization subrequest) with the original media path and original `GET` or `HEAD` when supplied. | `denied` or `failure` follows the authorization response status. These events use the authorization endpoint path. |
 
 #### Example of a rejected upload
@@ -236,6 +240,48 @@ actor and identify the destination in `service.target.name` (`summary` or
 `X-Request-ID` and record that value in `http.request.id`. An inline call
 reuses the current Django request ID. A background call generates its own ID.
 Storing an empty transcript without a download has no transfer request ID.
+
+### Management commands
+
+Every application command listed below emits one `management.command` event
+with actor type `system`. Filter on `lasuite.details.command` and use
+`lasuite.details.run_id` to correlate events from the same execution.
+`lasuite.details.dry_run` identifies previews. The event excludes raw command
+arguments, bucket names, storage keys, passwords, and exception messages.
+Command summaries with a failure record the qualified exception class in
+`error.type`.
+
+| Action | Success | Failure |
+| --- | --- | --- |
+| `management.command` | The command returned normally, including an empty run or a preview. The event includes elapsed command time. The counts describe the work the command performed or previewed. | An exception or an interrupt reached the command runner. The event includes `error.type`, elapsed command time, and any progress recorded before the failure. A failed run can still leave completed changes. Command-line parsing errors that prevent execution emit no event. |
+| `storage.object.migrate` | A live migration moved the tracked object to its destination. The target ID identifies the storage object. | A migration attempt raised an exception. The event includes the storage object ID and `error.type`. Aligned, deferred, and skipped objects appear in the run counts. |
+| `storage.object.reconcile` | A live reconciliation updated a pending record. Details include `file_id` and the resulting `state` (`available` or `deleted`). A `deleted` result means the object was already absent. The event includes elapsed reconciliation time. | A reconciliation attempt raised a storage error. The event includes the storage object ID, `error.type`, and elapsed reconciliation time. Concurrently changed rows appear in the skipped count. |
+| `storage.object.delete` | S3 deletion completed or the key was already absent, and the cleanup state committed. Each event includes `object_id`, `object_kind`, and the owning file ID. | S3 deletion raised a storage error. The event includes `error.type`. Objects skipped by retention or lease checks emit no deletion event. |
+| `storage.object.delete.schedule` | `cleanup_storage_objects --failed-jobs` recorded cleanup intent for a selected failed-job artifact. The event carries the object and file IDs. | Errors appear in the command outcome. |
+| `ai.job.expire` | `cleanup_storage_objects --pending-ai-hours` committed a transition of a stale pending job to failed. The event carries the job and file IDs. | Errors appear in the command outcome. Jobs that became ineligible emit no expiry event. |
+| `file.pending.cleanup` | `clean_pending_files` marked a stale pending file for permanent deletion and its cleanup routine returned. Storage cleanup may be deferred. | Marking the file or running its cleanup routine raised an exception. The event includes the file ID and `error.type`. |
+| `transcription.usage.purge` | `purge_transcription_usage` committed deletion of a usage record. The event records only the record ID alongside the command context. | Errors appear in the command outcome. |
+| `user.superuser.change` | `createsuperuser` committed account creation, promotion, or password reset. The event records `account_change` and the target account ID. | Errors appear in the command outcome. |
+| `user.demo.create` | `create_demo` committed creation of a demo account. The event records the target account ID. | Errors appear in the command outcome. |
+
+Dry runs emit the command summary alone. Live retention runs can also emit
+`file.retention.pending` and `file.purge.schedule`. Per-object `storage.object.delete` and final
+`file.purge` events carry the command and run ID, including when a Celery
+task resumes deferred cleanup. A later `cleanup_storage_objects` run that
+retries a deletion records its own run ID. Use the file and object IDs to
+follow cleanup across runs.
+
+| Command | Run details |
+| --- | --- |
+| `auto_hard_delete_files`, `delete_original_files_data` | `marked_pending` and `queued` file counts. |
+| `purge_deleted_files` | `marked_for_purge` and `queued` file counts. Queued work includes retries for files already marked for purge. |
+| `clean_pending_files` | `age_hours` and the number of stale files `processed` by the cleanup routine. |
+| `cleanup_storage_objects` | `processed`, `deleted`, and `failed` object counts. When requested, also `failed_pending_ai_jobs` and `queued_failed_job_objects`. Preview counts use the `would_` prefix. |
+| `migrate_storage_objects` | `objects` counts for aligned, migrated, deferred, failed, and skipped objects. During a preview, `migrated` is the number of candidates that would move. |
+| `reconcile_pending_storage_objects` | `objects` counts for available, deleted, failed, and skipped records. |
+| `purge_transcription_usage` | `retention_days` and the number of usage records `deleted`. |
+| `createsuperuser` | `account_change` reports `created`, `promoted`, or `password_reset`. The saved account ID is in `user.target.id`. |
+| `create_demo` | `users_created` after demo data creation completes. |
 
 ### Audio worker API
 

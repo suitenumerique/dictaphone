@@ -9,11 +9,12 @@ from time import monotonic
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import CommandError
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from botocore.exceptions import BotoCoreError, ClientError
+from lasuite.future.logging.audit.management import AuditedCommand
 
 from core.models import (
     AiFileJob,
@@ -81,7 +82,7 @@ def cleanup_batches(queryset, batch_size, limit, *, oldest_first=False):
             page = queryset.filter(pk__gt=last.pk)
 
 
-class Command(BaseCommand):
+class Command(AuditedCommand):
     """Retry storage deletions and finalize files whose cleanup is complete."""
 
     help = "Delete expired temporary uploads and reconcile queued storage deletions"
@@ -135,13 +136,24 @@ class Command(BaseCommand):
             status=AiJobStatusChoices.PENDING, created_at__lt=cutoff
         )
         if dry_run:
-            self.stdout.write(f"Would fail pending AI jobs: {jobs[:limit].count()}")
+            count = jobs[:limit].count()
+            self.audit_details["would_fail_pending_ai_jobs"] = count
+            self.stdout.write(f"Would fail pending AI jobs: {count}")
             return
         count = 0
+        self.audit_details["failed_pending_ai_jobs"] = count
         last_progress = monotonic()
         for batch in cleanup_batches(jobs, batch_size, limit, oldest_first=True):
             for job in batch:
-                count += job.mark_failed(cleanup_now=False)
+                if job.mark_failed(cleanup_now=False):
+                    count += 1
+                    self.audit_event(
+                        "ai.job.expire",
+                        target={"id": str(job.pk), "sub_type": "aifilejob"},
+                        file_id=str(job.file_id),
+                        after_commit=True,
+                    )
+                self.audit_details["failed_pending_ai_jobs"] = count
                 last_progress = self.write_progress_if_due(
                     last_progress, f"failed_pending_ai_jobs={count}"
                 )
@@ -149,18 +161,26 @@ class Command(BaseCommand):
 
     def queue_failed_jobs(self, limit, batch_size, dry_run):
         """Backfill deletion intent for failed jobs from previous releases."""
-        objects = failed_job_objects().only("pk", "file")
+        objects = failed_job_objects().only("pk", "file", "file_identifier")
         if dry_run:
-            self.stdout.write(
-                f"Would queue failed job objects: {objects[:limit].count()}"
-            )
+            count = objects[:limit].count()
+            self.audit_details["would_queue_failed_job_objects"] = count
+            self.stdout.write(f"Would queue failed job objects: {count}")
             return
         count = 0
+        self.audit_details["queued_failed_job_objects"] = count
         last_progress = monotonic()
         for batch in cleanup_batches(objects, batch_size, limit):
             for obj in batch:
                 queue_object_deletion(obj, cleanup_now=False)
+                self.audit_event(
+                    "storage.object.delete.schedule",
+                    target={"id": str(obj.pk), "sub_type": "objectstorageobject"},
+                    file_id=str(obj.file_identifier),
+                    after_commit=True,
+                )
                 count += 1
+                self.audit_details["queued_failed_job_objects"] = count
                 last_progress = self.write_progress_if_due(
                     last_progress, f"queued_failed_job_objects={count}"
                 )
@@ -192,16 +212,22 @@ class Command(BaseCommand):
             "pk", "file", "kind", "created_at", "checksum_source"
         )
         if dry_run:
-            self.stdout.write(f"Would delete: {objects[:limit].count()}")
+            count = objects[:limit].count()
+            self.audit_details["would_delete"] = count
+            self.stdout.write(f"Would delete: {count}")
             return
 
         processed = count = failures = 0
+        self.audit_details.update(processed=processed, deleted=count, failed=failures)
         last_progress = monotonic()
         for batch in cleanup_batches(objects, batch_size, limit):
             for deleted, failed in self.clean_batch(batch, cutoff):
                 processed += 1
                 count += deleted
                 failures += failed
+                self.audit_details.update(
+                    processed=processed, deleted=count, failed=failures
+                )
                 last_progress = self.write_progress_if_due(
                     last_progress,
                     f"processed={processed}, deleted={count}, failed={failures}",
@@ -231,10 +257,14 @@ class Command(BaseCommand):
                     and obj.created_at < cutoff
                     and obj.checksum_source != CLEANUP_SOURCE
                 ):
-                    deleted = delete_expired_upload(obj, cutoff)
+                    deleted = delete_expired_upload(
+                        obj, cutoff, audit_context=self.audit_context
+                    )
                 else:
                     # Respect active audio upload leases and retained migration copies.
-                    deleted = delete_object(obj, respect_retention=True)
+                    deleted = delete_object(
+                        obj, respect_retention=True, audit_context=self.audit_context
+                    )
                 if deleted:
                     files.add(obj.file_id)
                 yield deleted, False
@@ -245,4 +275,4 @@ class Command(BaseCommand):
 
         # A hard-deleted file can be removed once all of its storage cleanup is complete.
         for file_id in sorted(files):
-            finalize_file_deletion(file_id)
+            finalize_file_deletion(file_id, audit_context=self.audit_context)

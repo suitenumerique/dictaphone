@@ -8,9 +8,10 @@ from collections import defaultdict
 
 from django import db
 from django.conf import settings
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import CommandError
 
 from faker import Faker
+from lasuite.future.logging.audit.management import AuditedCommand
 
 from core import models
 
@@ -31,10 +32,11 @@ class BulkQueue:
 
     BATCH_SIZE = 20000
 
-    def __init__(self, stdout, *args, **kwargs):
+    def __init__(self, stdout, on_created):
         """Define the queue as a dict of lists."""
         self.queue = defaultdict(list)
         self.stdout = stdout
+        self.on_created = on_created
 
     def _bulk_create(self, objects):
         """Actually create instances in bulk in the database."""
@@ -42,6 +44,8 @@ class BulkQueue:
             return
 
         objects[0]._meta.model.objects.bulk_create(objects, ignore_conflicts=False)  # noqa: SLF001
+        for obj in objects:
+            self.on_created(obj)
         # In debug mode, Django keeps query cache which creates a memory leak in this case
         db.reset_queries()
         self.queue[objects[0]._meta.model.__name__] = []  # noqa: SLF001
@@ -102,13 +106,13 @@ class Timeit:
         return elapsed_time
 
 
-def create_demo(stdout):
+def create_demo(stdout, on_created):
     """
     Create a database with demo data for developers to work in a realistic environment.
     The code is engineered to create a huge number of objects fast.
     """
 
-    queue = BulkQueue(stdout)
+    queue = BulkQueue(stdout, on_created)
 
     with Timeit(stdout, "Creating users"):
         for i in range(defaults.NB_OBJECTS["users"]):
@@ -126,7 +130,7 @@ def create_demo(stdout):
         queue.flush()
 
 
-class Command(BaseCommand):
+class Command(AuditedCommand):
     """A management command to create a demo database."""
 
     help = __doc__
@@ -151,4 +155,12 @@ class Command(BaseCommand):
                 )
             )
 
-        create_demo(self.stdout)
+        self.audit_details["users_created"] = 0
+        create_demo(self.stdout, self.audit_demo_user)
+
+    def audit_demo_user(self, user):
+        """Record a created demo account by ID without logging generated credentials."""
+        self.audit_details["users_created"] += 1
+        self.audit_event(
+            "user.demo.create", user_target={"id": str(user.pk)}, after_commit=True
+        )

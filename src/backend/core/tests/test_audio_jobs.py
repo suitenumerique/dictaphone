@@ -760,7 +760,27 @@ def test_cleanup_commands_delete_all_attempt_outputs_and_temporary_key(command):
     if command == "purge_deleted_files":
         file.soft_delete()
         file.hard_delete()
-    call_command(command)
+    object_ids = {str(pk) for pk in file.storage_objects.values_list("pk", flat=True)}
+    with capture_audit() as events:
+        call_command(command)
+    [run] = find_events(events, "management.command")
+    assert run["event"]["outcome"] == "success"
+    assert run["lasuite"]["details"]["command"] == command
+    run_id = run["lasuite"]["details"]["run_id"]
+    deletions = find_events(events, "storage.object.delete")
+    assert len(deletions) == len(object_ids)
+    assert {
+        event["lasuite"]["details"]["object_id"] for event in deletions
+    } == object_ids
+    for event in deletions:
+        assert event["entity"]["target"]["id"] == str(file.pk)
+        assert event["lasuite"]["details"]["command"] == command
+        assert event["lasuite"]["details"]["run_id"] == run_id
+    if command == "clean_pending_files":
+        [cleanup] = find_events(events, "file.pending.cleanup")
+        assert cleanup["event"]["outcome"] == "success"
+        assert cleanup["entity"]["target"]["id"] == str(file.pk)
+        assert cleanup["lasuite"]["details"]["run_id"] == run_id
     assert all(not storage.exists(key) for key in keys)
     if command == "delete_original_files_data":
         file.refresh_from_db()
@@ -769,6 +789,8 @@ def test_cleanup_commands_delete_all_attempt_outputs_and_temporary_key(command):
             == models.FileLifecycleStateChoices.ORIGINAL_DATA_DELETED
         )
     else:
+        [purge] = find_events(events, "file.purge")
+        assert purge["lasuite"]["details"]["run_id"] == run_id
         assert not models.File.objects.filter(pk=file.pk).exists()
 
 
@@ -786,17 +808,29 @@ def test_cleanup_preserves_keys_until_signed_upload_expires(
     if task is process_file_deletion:
         file.soft_delete()
         file.hard_delete()
+    audit_context = {"command": "retention-test", "run_id": "test-run"}
     with patch.object(task, "apply_async") as reschedule:
         with django_capture_on_commit_callbacks(execute=True):
-            task(file.id)
+            task(file.id, audit_context=audit_context)
         reschedule.assert_called_once()
+        assert reschedule.call_args.kwargs["kwargs"] == {"audit_context": audit_context}
     assert models.File.objects.filter(pk=file.pk).exists()
     storage = get_storage_for_object(file.original_object)
     storage.save(job.output_object.key, BytesIO(b"late upload"))
     models.AudioJob.objects.filter(pk=job.pk).update(
         expires_at=timezone.now() - timedelta(seconds=1)
     )
-    task(file.id)
+    with capture_audit() as events:
+        task(
+            *reschedule.call_args.kwargs["args"],
+            **reschedule.call_args.kwargs["kwargs"],
+        )
+    deletions = find_events(events, "storage.object.delete")
+    assert deletions
+    assert all(
+        event["lasuite"]["details"]["run_id"] == audit_context["run_id"]
+        for event in deletions
+    )
     assert not storage.exists(job.output_object.key)
 
 
