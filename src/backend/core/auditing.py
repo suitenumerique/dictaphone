@@ -1,8 +1,14 @@
-"""Shared file fields for backend audit events."""
+"""File audit fields and context for outbound service calls."""
+
+from dataclasses import replace
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from django.conf import settings
 
 from lasuite.future.logging import audit
 
-from core.models import File
+from core.models import AiFileJob, File
 
 
 def file_target(file):
@@ -18,6 +24,30 @@ def file_target(file):
     }
 
 
+def outbound_request_id():
+    """Reuse the active HTTP request ID or allocate one for this outbound call."""
+    return audit.request_context().request_id or str(uuid4())
+
+
+def log_service_call(action, file, url, service, *, request_id, **fields):
+    """Audit the file's service call; explicit duration fields are nanoseconds."""
+    context = audit.request_context()
+    if context.path is None:
+        context = audit.RequestContext(
+            method="POST",
+            path=urlsplit(url).path,
+            user_agent=settings.APP_EXTERNAL_USER_AGENT,
+        )
+    audit.log(
+        action,
+        request=replace(context, request_id=request_id),
+        target=file_target(file),
+        actor=file.creator,
+        target_service=service,
+        **fields,
+    )
+
+
 class FileAuditMixin(audit.AuditViewMixin):
     """Record file targets and safe validation diagnostics in DRF events."""
 
@@ -25,6 +55,9 @@ class FileAuditMixin(audit.AuditViewMixin):
         """Keep file metadata and the validation error code for the event."""
         fields = super().get_audit_fields(status_code, error)
         target = fields["target"]
+        if isinstance(target, AiFileJob):
+            fields["ai_job_id"] = str(target.pk)
+            target = target.file
         if isinstance(target, File):
             fields["target"] = file_target(target)
         if self.get_audit_action() == "file.upload.finalize":

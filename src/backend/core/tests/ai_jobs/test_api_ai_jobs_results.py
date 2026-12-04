@@ -5,6 +5,7 @@ from io import BytesIO
 from django.core.files.storage import default_storage
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -18,9 +19,13 @@ def test_api_ai_jobs_transcript_anonymous_not_allowed():
     """Anonymous users should not be allowed to retrieve transcript results."""
     ai_job = factories.AiFileJobFactory(type=AiJobTypeChoices.TRANSCRIPT)
 
-    response = APIClient().get(f"/api/v1.0/ai-jobs/{ai_job.id}/transcript/")
+    with capture_audit() as events:
+        response = APIClient().get(f"/api/v1.0/ai-jobs/{ai_job.id}/transcript/")
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    [event] = find_events(events, "file.ai_job.transcript.read")
+    assert event["lasuite"]["outcome"] == "denied"
+    assert "entity" not in event
 
 
 def test_api_ai_jobs_transcript_get_own():
@@ -60,11 +65,17 @@ def test_api_ai_jobs_summary_get_own():
 
     client = APIClient()
     client.force_login(user)
-    response = client.get(f"/api/v1.0/ai-jobs/{ai_job.id}/summary/")
+    with capture_audit() as events:
+        response = client.get(f"/api/v1.0/ai-jobs/{ai_job.id}/summary/")
 
     assert response.status_code == status.HTTP_200_OK
     assert response["Content-Type"].startswith("text/plain")
     assert response.content == b"Summary content"
+    [event] = find_events(events, "file.ai_job.summary.read")
+    assert event["event"]["outcome"] == "success"
+    assert event["entity"]["target"]["id"] == str(ai_job.file_id)
+    assert event["lasuite"]["details"]["ai_job_id"] == str(ai_job.pk)
+    assert "Summary content" not in str(event)
 
 
 def test_api_ai_jobs_transcript_wrong_type_not_found():

@@ -3,6 +3,7 @@
 
 import re
 from dataclasses import replace
+from functools import partial
 from logging import getLogger
 from urllib.parse import unquote, urljoin, urlparse
 
@@ -858,6 +859,35 @@ class AiJobViewSet(
             return [throttle_class() for throttle_class in throttle_classes]
         return super().get_throttles()
 
+    def get_audit_fields(self, status_code, error=None):
+        """Record the Docs job type and webhook disposition when available."""
+        fields = super().get_audit_fields(status_code, error)
+        if self.action == "open_in_docs" and isinstance(self.audit_target, AiFileJob):
+            fields["job_type"] = self.audit_target.type
+        if self.action != "on_ai_event":
+            return fields
+        if fields.get("disposition") == "ignored":
+            fields["outcome"] = audit.Outcome.UNKNOWN
+        elif (
+            fields.get("disposition") == "processed"
+            and fields["callback_status"] == "failure"
+        ):
+            fields["outcome"] = audit.Outcome.FAILURE
+        return fields
+
+    def emit_audit_event(self, request, status_code, error=None, error_type=None):
+        """Defer acknowledged callbacks to commit and audit errors immediately."""
+        emit = super().emit_audit_event
+        if (
+            getattr(self, "action", None) == "on_ai_event"
+            and status_code == drf_status.HTTP_200_OK
+        ):
+            transaction.on_commit(
+                partial(emit, request, status_code, error, error_type), robust=True
+            )
+        else:
+            emit(request, status_code, error, error_type)
+
     def get_queryset(self):
         """Restrict AI jobs to current user except webhook endpoint."""
         queryset = super().get_queryset()
@@ -903,7 +933,12 @@ class AiJobViewSet(
 
         return HttpResponse(content=content, content_type=content_type, status=200)
 
-    @decorators.action(detail=True, methods=["get"], url_path="summary")
+    @decorators.action(
+        detail=True,
+        methods=["get"],
+        url_path="summary",
+        audit_action="file.ai_job.summary.read",
+    )
     def summary(self, request, *args, **kwargs):
         """Return AI summary result for a summary job."""
         ai_job = self.get_object()
@@ -913,7 +948,12 @@ class AiJobViewSet(
             content_type="text/plain",
         )
 
-    @decorators.action(detail=True, methods=["get"], url_path="transcript")
+    @decorators.action(
+        detail=True,
+        methods=["get"],
+        url_path="transcript",
+        audit_action="file.ai_job.transcript.read",
+    )
     def transcript(self, request, *args, **kwargs):
         """Return AI transcript result for a transcript job."""
         ai_job = self.get_object()
@@ -933,7 +973,12 @@ class AiJobViewSet(
             )
         return ai_job
 
-    @decorators.action(detail=True, methods=["post"], url_path="open-in-docs")
+    @decorators.action(
+        detail=True,
+        methods=["post"],
+        url_path="open-in-docs",
+        audit_action="file.ai_job.docs_integration.open",
+    )
     def open_in_docs(self, request, *args, **kwargs):
         """
         Tries to open the related document in the docs app.
@@ -955,7 +1000,12 @@ class AiJobViewSet(
             {"doc_url": urljoin(settings.DOCS_BASE_URL, f"docs/{ai_job.docs_app_id}/")}
         )
 
-    @decorators.action(detail=True, methods=["post"], url_path="create-in-docs")
+    @decorators.action(
+        detail=True,
+        methods=["post"],
+        url_path="create-in-docs",
+        audit_action="file.ai_job.transcript.docs_integration.create.request",
+    )
     def create_in_docs(self, request, *args, **kwargs):
         """Create the transcript document in Docs synchronously."""
         ai_job = self._get_docs_job()
@@ -995,7 +1045,12 @@ class AiJobViewSet(
             status=drf_status.HTTP_201_CREATED,
         )
 
-    @decorators.action(detail=True, methods=["post"], url_path="retry")
+    @decorators.action(
+        detail=True,
+        methods=["post"],
+        url_path="retry",
+        audit_action="file.ai_job.transcript.retry",
+    )
     # pylint: disable=too-many-branches
     def retry(self, request, *args, **kwargs):  # noqa: PLR0912, R0912
         """Retry a transcript job."""
@@ -1086,6 +1141,11 @@ class AiJobViewSet(
             raise drf_exceptions.ValidationError(
                 {"state": str(exc)}, code="ai_job_retry_audio_not_validated"
             ) from exc
+        self.audit_details = {
+            "new_ai_job_id": str(reserved_job.pk),
+            "language": {"from": ai_job.language, "to": reserved_job.language},
+            "language_changed": ai_job.language != reserved_job.language,
+        }
         try:
             new_ai_job_id = call_transcribe_service(reserved_job.id)
         except PermanentTranscriptionError, ValueError:
@@ -1105,7 +1165,6 @@ class AiJobViewSet(
             )
             new_ai_job_id = reserved_job.id
         new_ai_job = get_object_or_404(AiFileJob, id=new_ai_job_id)
-
         return drf_response.Response(
             self.serializer_class(new_ai_job, context={"request": request}).data,
             status=drf_status.HTTP_201_CREATED,
@@ -1118,6 +1177,7 @@ class AiJobViewSet(
         parser_classes=[BoundedWebhookJSONParser, BoundedWebhookMultiPartParser],
         authentication_classes=[AiWebhookAuthentication],
         permission_classes=[permissions.TranscribeWebhookPermission],
+        audit_action="webhook.ai_service.process",
     )
     @transaction.atomic
     def on_ai_event(self, request):
@@ -1131,6 +1191,14 @@ class AiJobViewSet(
             logger.warning("Invalid AI webhook payload")
             raise drf_exceptions.ValidationError("Invalid webhook payload") from None
 
+        self.audit_details = {
+            "job_type": payload.type,
+            "callback_status": payload.status,
+        }
+        # IDs are opaque, but audit only identifier-shaped values so a callback
+        # cannot place a signed URL or other free text in this field.
+        if re.fullmatch(r"[A-Za-z0-9._-]{1,255}", payload.job_id):
+            self.audit_details["summary_job_id"] = payload.job_id
         # Read the job state only after any earlier webhook has committed.
         utils.acquire_transaction_lock(f"ai-job-webhook:{payload.job_id}")
         ai_file_job = (
@@ -1139,20 +1207,28 @@ class AiJobViewSet(
             .first()
         )
         if not ai_file_job:
-            logger.warning("No AI file job found for job ID: %s", payload.job_id)
+            self.audit_details.update(
+                disposition="ignored", ignore_reason="job_not_found"
+            )
             return drf_response.Response(
                 {"message": "No AI file job found for job ID, ignoring."},
             )
-        if ai_file_job.status == AiJobStatusChoices.SUCCESS:
-            logger.warning(
-                "AI file job already in success state for job ID: %s", payload.job_id
+        self.audit_target = ai_file_job
+        self.audit_actor = ai_file_job.file.creator
+        self.audit_details["job_type"] = ai_file_job.type
+        if ai_file_job.status in {
+            AiJobStatusChoices.SUCCESS,
+            AiJobStatusChoices.FAILED,
+        }:
+            self.audit_details.update(
+                disposition="ignored",
+                ignore_reason="job_already_terminal",
+                job_status=ai_file_job.status,
             )
             return drf_response.Response(
-                {"message": "AI file job already in success state, ignoring."},
-            )
-        if ai_file_job.status == AiJobStatusChoices.FAILED:
-            return drf_response.Response(
-                {"message": "AI file job already in failed state, ignoring."},
+                {
+                    "message": f"AI file job already in {ai_file_job.status} state, ignoring."
+                },
             )
 
         if isinstance(payload, webhook_models.TranscribeWebhookSuccessPayload):
@@ -1197,6 +1273,7 @@ class AiJobViewSet(
         else:
             raise NotImplementedError()
 
+        self.audit_details["disposition"] = "processed"
         return drf_response.Response(
             {"message": "Event processed."},
         )

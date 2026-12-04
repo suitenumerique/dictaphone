@@ -3,13 +3,14 @@
 import json
 from io import BytesIO
 from unittest.mock import Mock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.core.files.storage import default_storage
 
 import pytest
 import requests
 from celery.exceptions import Retry
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core import factories
 from core.models import (
@@ -209,7 +210,8 @@ def test_task_call_transcribe_service_success(mock_post, settings, seconds_below
 
     assert mock_post.call_count == 1
     _, kwargs = mock_post.call_args
-    assert kwargs["headers"] == {"Authorization": "Bearer test-ai-key"}
+    assert kwargs["headers"]["Authorization"] == "Bearer test-ai-key"
+    assert UUID(kwargs["headers"]["X-Request-ID"]).version == 4
     assert kwargs["timeout"] == 10
     assert kwargs["stream"] is True
     assert kwargs["json"]["user_sub"] == file.creator.sub
@@ -336,6 +338,7 @@ def test_task_store_transcript_and_call_summary_ignores_non_transcript_job(
 @patch("core.tasks.file.create_document_in_docs.apply_async")
 @patch("core.tasks.file.session.post")
 @patch("core.tasks.file.session.get")
+@pytest.mark.django_db(transaction=True)
 def test_task_store_transcript_and_call_summary_success(
     mock_get,
     mock_post,
@@ -384,28 +387,7 @@ def test_task_store_transcript_and_call_summary_success(
             }
         ],
     }
-    transcript_content = b"""{
-        "segments": [{
-            "start": 0.0,
-            "end": 1.0,
-            "text": "Bonjour",
-            "words": [{
-                "word": "Bonjour",
-                "start": 0.0,
-                "end": 1.0,
-                "score": 0.99,
-                "speaker": "SPEAKER_00"
-            }],
-            "speaker": "SPEAKER_00"
-        }],
-        "word_segments": [{
-            "word": "Bonjour",
-            "start": 0.0,
-            "end": 1.0,
-            "score": 0.99,
-            "speaker": "SPEAKER_00"
-        }]
-    }"""
+    transcript_content = json.dumps(transcript_payload).encode()
 
     get_response = Mock()
     get_response.raise_for_status.return_value = None
@@ -423,20 +405,32 @@ def test_task_store_transcript_and_call_summary_success(
     ]
     mock_post.return_value = post_response
 
-    handle_transcript_received(
-        remote_job_id=ai_transcript_job.remote_job_id,
-        url="http://example.com/transcript.json",
-    )
+    with capture_audit() as events:
+        handle_transcript_received(
+            remote_job_id=ai_transcript_job.remote_job_id,
+            url="http://example.com/transcript.json",
+        )
+
+    [stored] = find_events(events, "file.ai_job.transcript.result.store")
+    assert stored["event"]["outcome"] == "success"
+    assert stored["lasuite"]["details"]["ai_job_id"] == str(ai_transcript_job.pk)
+    [submitted] = find_events(events, "ai_service.summary.submit")
+    assert submitted["event"]["outcome"] == "success"
+    assert submitted["lasuite"]["details"]["summary_job_id"] == "remote-summary-job-id"
 
     mock_get.assert_called_once_with(
         "http://example.com/transcript.json",
         timeout=(10, 20),
         allow_redirects=False,
         stream=True,
+        headers={"X-Request-ID": stored["http"]["request"]["id"]},
     )
     mock_post.assert_called_once()
     _, kwargs = mock_post.call_args
-    assert kwargs["headers"] == {"Authorization": "Bearer test-ai-key"}
+    assert kwargs["headers"] == {
+        "Authorization": "Bearer test-ai-key",
+        "X-Request-ID": submitted["http"]["request"]["id"],
+    }
     assert kwargs["timeout"] == 10
     assert kwargs["stream"] is True
     assert kwargs["json"] == {
@@ -594,7 +588,9 @@ def test_task_store_summary_ignores_non_summary_job(mock_get):
 
 
 @patch("core.tasks.file.session.get")
-def test_task_store_summary_success(mock_get, settings):
+def test_task_store_summary_success(
+    mock_get, settings, django_capture_on_commit_callbacks
+):
     """Summary should be stored and summary job marked success."""
     settings.EXTERNAL_SOURCE_ALLOWED_URL_PREFIXES = ["http://example.com/"]
     settings.EXTERNAL_SOURCE_REQUIRE_HTTPS = False
@@ -611,16 +607,21 @@ def test_task_store_summary_success(mock_get, settings):
     get_response.iter_content.return_value = iter([get_response.content])
     mock_get.return_value = get_response
 
-    store_summary(
-        remote_job_id=ai_summary_job.remote_job_id,
-        url="http://example.com/summary.txt",
-    )
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        store_summary(ai_summary_job.remote_job_id, "http://example.com/summary.txt")
+        assert not find_events(events, "file.ai_job.summary.result.store")
+
+    [publication] = find_events(events, "file.ai_job.summary.result.store")
+    assert publication["event"]["outcome"] == "success"
+    assert publication["lasuite"]["details"]["ai_job_id"] == str(ai_summary_job.pk)
+    assert "Summary content" not in str(publication)
 
     mock_get.assert_called_once_with(
         "http://example.com/summary.txt",
         timeout=(10, 20),
         allow_redirects=False,
         stream=True,
+        headers={"X-Request-ID": publication["http"]["request"]["id"]},
     )
 
     s3_client = default_storage.connection.meta.client
@@ -785,7 +786,14 @@ def test_task_create_document_in_docs_success(mock_to_markdown, mock_post, setti
     response.iter_content.return_value = [json.dumps({"id": "new-doc-id"}).encode()]
     mock_post.return_value = response
 
-    create_document_in_docs(ai_transcript_job.id)
+    with capture_audit() as events:
+        create_document_in_docs(ai_transcript_job.id)
+
+    [event] = find_events(events, "file.ai_job.transcript.docs_integration.create")
+    assert event["lasuite"]["details"]["docs_id"] == "new-doc-id"
+    assert event["entity"]["target"]["id"] == str(ai_transcript_job.file_id)
+    assert "docs-api-key" not in str(event)
+    assert "# Transcript" not in str(event)
 
     mock_post.assert_called_once_with(
         "https://docs.example.com/api/v1.0/documents/create-for-owner/",
@@ -796,7 +804,10 @@ def test_task_create_document_in_docs_success(mock_to_markdown, mock_post, setti
             "sub": ai_transcript_job.file.creator.sub,
             "send_notification_email": True,
         },
-        headers={"Authorization": "Bearer docs-api-key"},
+        headers={
+            "Authorization": "Bearer docs-api-key",
+            "X-Request-ID": event["http"]["request"]["id"],
+        },
         timeout=(20, 3 * 60),
         stream=True,
     )

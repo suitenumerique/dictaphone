@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import requests
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -50,9 +51,14 @@ def test_api_ai_jobs_open_in_docs_anonymous_not_allowed():
     """Anonymous users should not be allowed to open docs integration."""
     ai_job = factories.AiFileJobFactory(status=AiJobStatusChoices.SUCCESS)
 
-    response = APIClient().post(f"/api/v1.0/ai-jobs/{ai_job.id}/open-in-docs/")
+    with capture_audit() as events:
+        response = APIClient().post(f"/api/v1.0/ai-jobs/{ai_job.id}/open-in-docs/")
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    [event] = find_events(events, "file.ai_job.docs_integration.open")
+    assert event["lasuite"]["outcome"] == "denied"
+    assert "job_type" not in event["lasuite"].get("details", {})
+    assert "entity" not in event
 
 
 def test_api_ai_jobs_open_in_docs_not_completed_bad_request():
@@ -92,14 +98,15 @@ def test_api_ai_jobs_open_in_docs_missing_docs_id_not_found():
     assert response.json() == {"status": "Document not available yet."}
 
 
-def test_api_ai_jobs_open_in_docs_returns_url_when_docs_id_exists(settings):
+@pytest.mark.parametrize("job_type", AiJobTypeChoices.values)
+def test_api_ai_jobs_open_in_docs_returns_url_when_docs_id_exists(settings, job_type):
     """Completed jobs with docs id should return docs URL."""
     settings.DOCS_BASE_URL = "https://docs.example.com/"
 
     user = factories.UserFactory()
     ai_job = factories.AiFileJobFactory(
         file__creator=user,
-        type=AiJobTypeChoices.TRANSCRIPT,
+        type=job_type,
         status=AiJobStatusChoices.SUCCESS,
         docs_app_id="existing-doc-id",
     )
@@ -107,7 +114,13 @@ def test_api_ai_jobs_open_in_docs_returns_url_when_docs_id_exists(settings):
     client = APIClient()
     client.force_login(user)
 
-    response = client.post(f"/api/v1.0/ai-jobs/{ai_job.id}/open-in-docs/")
+    with capture_audit() as events:
+        response = client.post(f"/api/v1.0/ai-jobs/{ai_job.id}/open-in-docs/")
+    [event] = find_events(events, "file.ai_job.docs_integration.open")
+    assert event["event"]["outcome"] == "success"
+    assert event["lasuite"]["details"]["ai_job_id"] == str(ai_job.pk)
+    assert event["lasuite"]["details"]["job_type"] == job_type
+    assert event["entity"]["target"]["id"] == str(ai_job.file_id)
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {
@@ -119,9 +132,16 @@ def test_api_ai_jobs_create_in_docs_anonymous_not_allowed():
     """Anonymous users should not be allowed to create Docs documents."""
     ai_job = factories.AiFileJobFactory(status=AiJobStatusChoices.SUCCESS)
 
-    response = APIClient().post(f"/api/v1.0/ai-jobs/{ai_job.id}/create-in-docs/")
+    with capture_audit() as events:
+        response = APIClient().post(f"/api/v1.0/ai-jobs/{ai_job.id}/create-in-docs/")
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert len(events) == 1
+    [request_event] = find_events(
+        events, "file.ai_job.transcript.docs_integration.create.request"
+    )
+    assert request_event["lasuite"]["outcome"] == "denied"
+    assert request_event["http"]["response"]["status_code"] == 401
 
 
 def test_api_ai_jobs_create_in_docs_rejects_unsuccessful_job():
@@ -135,12 +155,22 @@ def test_api_ai_jobs_create_in_docs_rejects_unsuccessful_job():
     client = APIClient()
     client.force_login(user)
 
-    with patch("core.api.viewsets.create_document_in_docs") as create_document:
+    with (
+        patch("core.api.viewsets.create_document_in_docs") as create_document,
+        capture_audit() as events,
+    ):
         response = client.post(f"/api/v1.0/ai-jobs/{ai_job.id}/create-in-docs/")
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.json() == {"status": "AI job is not completed yet."}
     create_document.assert_not_called()
+    assert len(events) == 1
+    [request_event] = find_events(
+        events, "file.ai_job.transcript.docs_integration.create.request"
+    )
+    assert request_event["event"]["outcome"] == "failure"
+    assert request_event["http"]["response"]["status_code"] == 400
+    assert request_event["lasuite"]["details"]["ai_job_id"] == str(ai_job.pk)
 
 
 def test_api_ai_jobs_create_in_docs_rejects_existing_document():
@@ -243,7 +273,24 @@ def test_api_ai_jobs_create_in_docs_creates_document_synchronously(
     ]
     post.return_value = docs_response
 
-    response = client.post(f"/api/v1.0/ai-jobs/{ai_job.id}/create-in-docs/")
+    with capture_audit() as events:
+        response = client.post(f"/api/v1.0/ai-jobs/{ai_job.id}/create-in-docs/")
+    assert len(events) == 2
+    [request_event] = find_events(
+        events, "file.ai_job.transcript.docs_integration.create.request"
+    )
+    [event] = find_events(events, "file.ai_job.transcript.docs_integration.create")
+    assert request_event["event"]["outcome"] == "success"
+    assert request_event["http"]["response"]["status_code"] == 201
+    assert request_event["http"]["request"]["id"] == event["http"]["request"]["id"]
+    assert (
+        post.call_args.kwargs["headers"]["X-Request-ID"]
+        == event["http"]["request"]["id"]
+    )
+    assert request_event["lasuite"]["details"]["ai_job_id"] == str(ai_job.pk)
+    assert event["event"]["outcome"] == "success"
+    assert event["lasuite"]["details"]["ai_job_id"] == str(ai_job.pk)
+    assert event["lasuite"]["details"]["docs_id"] == "new-doc-id"
 
     assert response.status_code == status.HTTP_201_CREATED
     assert response.json() == {"doc_url": "https://docs.example.com/docs/new-doc-id/"}

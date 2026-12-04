@@ -50,13 +50,16 @@ The role identifies the process that wrote the log, including when a task runs
 inline in the web process. `service.node.name` identifies the emitting hostname,
 which is the pod name on Kubernetes.
 
-Web requests carry `http.request.id`.
+Web requests carry `http.request.id`. Use the file ID in `entity.target.id`
+and, when available, `lasuite.details.ai_job_id` to link background events such
+as `file.ai_job.transcript.result.store` to the original web activity.
 
 API paths below are relative to `/api/v1.0`. For actions audited by the Django
 REST Framework mixin, HTTP `401`, `403`, and `429` produce `denied`. Other
 `4xx` and `5xx` responses produce `failure`.
 The mobile login credential checks override this mapping for specific `400`
-responses.
+responses. File and result actions include the status-derived reason when
+available. They omit raw exception and response messages.
 
 ### Authentication
 
@@ -189,3 +192,46 @@ HTTP `400` and emitted the `file.upload.finalize` failure below.
   }
 }
 ```
+
+### Transcription, summaries, and Docs access
+
+| Action | When it is emitted | Success | Failure or denial |
+| --- | --- | --- | --- |
+| `file.ai_job.transcript.retry` | `POST /ai-jobs/{id}/retry/` requests a new transcript job. | `success` (`201`) when the API returns the new job. Use `ai_service.transcript.submit` for the outcome of submission to the processing service. | `denied` or `failure` follows the API response status. Validation can reject, for example, a pending job, audio that has yet to pass validation, or a retry in the same language as an already successful job. |
+| `file.ai_job.transcript.read` | `GET /ai-jobs/{id}/transcript/` requests the stored transcript. | `success` (`200`) when the API serves the result. The content is excluded. | `denied` or `failure` follows the API response status. |
+| `file.ai_job.summary.read` | `GET /ai-jobs/{id}/summary/` requests the stored summary. | `success` (`200`) when the API serves the result. The content is excluded. | `denied` or `failure` follows the API response status. |
+| `file.ai_job.docs_integration.open` | `POST /ai-jobs/{id}/open-in-docs/` requests the linked document URL for a transcript or summary. | `success` (`200`) when Dictaphone returns the link. | `denied` or `failure` follows the API response status. |
+| `file.ai_job.transcript.docs_integration.create.request` | `POST /ai-jobs/{id}/create-in-docs/` requests a Docs document for a transcript. | `success` (`201`) when the API returns the document link. The request and task events share `http.request.id` when the task runs within the request. | `denied` or `failure` follows the API response status, including refusals before the task runs. |
+
+When the API resolves a job, these events carry its ID in
+`lasuite.details.ai_job_id` and the associated file in `entity.target`.
+The Docs link event also carries `lasuite.details.job_type`. When a retry
+creates a job, its event records the original job in `ai_job_id`, the new job
+in `new_ai_job_id`, the previous and new languages in `language.from` and
+`language.to`, and the boolean `language_changed`, all under `lasuite.details`.
+
+### Webhooks, result storage, and outbound services
+
+| Action | When it is emitted | Success | Failure or denial |
+| --- | --- | --- | --- |
+| `ai_service.transcript.submit`, `ai_service.summary.submit` | The backend attempts to submit a transcript or summary job to the processing service. | `success` when the service returns a job ID. `event.duration` records submission time. Details include `summary_job_id` and `job_type` (`transcript` or `summary`). | `failure` when the send or response handling fails, or when the response lacks a usable job ID; the event includes submission time. Transcription checks that stop the task before submission emit no event. |
+| `webhook.ai_service.process` | `POST /ai-jobs/webhook/` rejects, processes, or acknowledges a delivery. Events for acknowledged deliveries are emitted after commit. | `success` for a processed success payload. The backend queues result handling. | `denied` for access refusals. `failure` for invalid payloads, processing errors, and processed failure payloads, including `no_audio_in_file` with HTTP `200`. `unknown` when the delivery is ignored because the job is missing or already terminal. |
+| `file.ai_job.transcript.result.store`, `file.ai_job.summary.result.store` | A backend task downloads, validates, and stores a transcript or summary. | `success` when the saved result and job state commit, with elapsed processing time. | `failure` when fetching or validation raises an error, or after the publication transaction rolls back following an error such as a failed result write or job save. The event carries the exception class and elapsed processing time, and may be followed by a retry. |
+| `file.ai_job.transcript.docs_integration.create` | The shared backend task attempts to create a Docs document from a transcript. The task runs for automatic creation and for accepted `POST /ai-jobs/{id}/create-in-docs/` requests. | `success` with `docs_id` after saving the link. `event.duration` records the Docs operation time. | `failure` with a `failure_code` such as `push_failed`, `response_unreadable`, or `remote_outcome_unknown`, and the Docs operation time. A read timeout can leave the remote outcome unknown. See `file.ai_job.transcript.docs_integration.create.request` for pre-task refusals. |
+
+For authenticated callbacks, `webhook.ai_service.process` records `bearer` in
+`lasuite.auth.method` for both prefixed and bare keys. The event
+identifies the file creator when the job is known.
+The `callback_status` field records the reported status. An ignored delivery
+still returns HTTP `200` and records `disposition=ignored` with
+`ignore_reason=job_not_found` or `ignore_reason=job_already_terminal`. For a
+terminal job, `job_status` records its current state. Submission, callback,
+and result storage events can be joined using `ai_job_id` or the remote ID
+`summary_job_id`, when available. The remote ID is recorded when it contains
+only ASCII letters, digits, periods, underscores, and hyphens and fits the
+stored ID's 255-character limit. Outbound calls use the file creator as the
+actor and identify the destination in `service.target.name` (`summary` or
+`docs`). AI submissions, result downloads, and Docs creation send
+`X-Request-ID` and record that value in `http.request.id`. An inline call
+reuses the current Django request ID. A background call generates its own ID.
+Storing an empty transcript without a download has no transfer request ID.

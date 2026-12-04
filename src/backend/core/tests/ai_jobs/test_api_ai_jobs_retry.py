@@ -9,6 +9,7 @@ from django.utils import timezone
 
 import pytest
 import requests
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -28,12 +29,16 @@ def test_api_ai_jobs_retry_anonymous_not_allowed():
     """Anonymous users should not be allowed to retry AI jobs."""
     ai_job = factories.AiFileJobFactory(type=AiJobTypeChoices.TRANSCRIPT)
 
-    response = APIClient().post(
-        f"/api/v1.0/ai-jobs/{ai_job.id}/retry/",
-        {"language": "en"},
-    )
+    with capture_audit() as events:
+        response = APIClient().post(
+            f"/api/v1.0/ai-jobs/{ai_job.id}/retry/",
+            {"language": "en"},
+        )
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    [retry] = find_events(events, "file.ai_job.transcript.retry")
+    assert retry["lasuite"]["outcome"] == "denied"
+    assert "details" not in retry["lasuite"]
 
 
 @pytest.mark.parametrize("used_seconds,allowed", [(0, True), (3600, False)])
@@ -227,10 +232,11 @@ def test_api_ai_jobs_retry_failed_transcript_allowed(mock_task):
     client = APIClient()
     client.force_login(user)
 
-    response = client.post(
-        f"/api/v1.0/ai-jobs/{ai_job.id}/retry/",
-        {"language": "fr"},
-    )
+    with capture_audit() as events:
+        response = client.post(
+            f"/api/v1.0/ai-jobs/{ai_job.id}/retry/",
+            {"language": "fr"},
+        )
 
     assert response.status_code == status.HTTP_201_CREATED
     retried_job = AiFileJob.objects.get(pk=response.json()["id"])
@@ -241,6 +247,15 @@ def test_api_ai_jobs_retry_failed_transcript_allowed(mock_task):
     assert retried_job.validated_audio_job_id == ai_job.file.latest_audio_job.id
     assert ai_job.file.ai_jobs.count() == 2
     mock_task.assert_called_once_with(retried_job.id)
+    assert len(events) == 1
+    [retry] = find_events(events, "file.ai_job.transcript.retry")
+    assert retry["event"]["outcome"] == "success"
+    assert retry["lasuite"]["details"] == {
+        "ai_job_id": str(ai_job.pk),
+        "new_ai_job_id": str(retried_job.pk),
+        "language": {"from": "fr", "to": "fr"},
+        "language_changed": False,
+    }
 
 
 @patch("core.api.viewsets.call_transcribe_service")
@@ -260,10 +275,11 @@ def test_api_ai_jobs_retry_language_change_allowed(mock_task):
     client = APIClient()
     client.force_login(user)
 
-    response = client.post(
-        f"/api/v1.0/ai-jobs/{ai_job.id}/retry/",
-        {"language": "en"},
-    )
+    with capture_audit() as events:
+        response = client.post(
+            f"/api/v1.0/ai-jobs/{ai_job.id}/retry/",
+            {"language": "en"},
+        )
 
     assert response.status_code == status.HTTP_201_CREATED
     retried_job = AiFileJob.objects.get(pk=response.json()["id"])
@@ -272,6 +288,17 @@ def test_api_ai_jobs_retry_language_change_allowed(mock_task):
     assert response.json()["language"] == "en"
     assert retried_job.validated_audio_job_id == ai_job.file.latest_audio_job.id
     mock_task.assert_called_once_with(retried_job.id)
+    assert len(events) == 1
+    [retry] = find_events(events, "file.ai_job.transcript.retry")
+    assert retry["event"]["outcome"] == "success"
+    assert retry["http"]["response"]["status_code"] == 201
+    assert retry["entity"]["target"]["id"] == str(ai_job.file_id)
+    assert retry["lasuite"]["details"] == {
+        "ai_job_id": str(ai_job.pk),
+        "new_ai_job_id": str(retried_job.pk),
+        "language": {"from": "fr", "to": "en"},
+        "language_changed": True,
+    }
 
 
 @patch("core.api.viewsets.call_transcribe_service.apply_async")

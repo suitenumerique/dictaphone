@@ -84,13 +84,17 @@ def _validate_external_source_url(url):
     raise ValueError("External source URL is not allowed")
 
 
-def fetch_external_source(session, url):
-    """Download a validated URL without following redirects to other targets."""
+def fetch_external_source(session, url, *, request_id=None):
+    """Download a validated URL with optional correlation and no redirects."""
     validate_external_source_url(url)
     response = None
     try:
         response = session.get(
-            url, timeout=(10, 20), allow_redirects=False, stream=True
+            url,
+            timeout=(10, 20),
+            allow_redirects=False,
+            stream=True,
+            headers={"X-Request-ID": request_id} if request_id else None,
         )
         response.raise_for_status()
     except requests.RequestException as exc:

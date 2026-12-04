@@ -1,4 +1,4 @@
-"""Regression tests for transcription reservation and submission retries."""
+"""Regression tests for transcription reservation, submission, and publication."""
 
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -7,10 +7,12 @@ from threading import Barrier
 from unittest.mock import Mock, patch
 
 from django.core.files.storage import default_storage
-from django.db import connections
+from django.db import DatabaseError, connection, connections
 
 import pytest
 import requests
+from lasuite.future.logging import audit
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core import factories
 from core.models import (
@@ -23,6 +25,7 @@ from core.tasks.file import (
     TranscriptionAlreadyPending,
     call_transcribe_service,
     create_transcription_job,
+    handle_transcript_received,
 )
 
 pytestmark = pytest.mark.django_db
@@ -141,7 +144,21 @@ def test_transcription_retry_preserves_job_and_pending_status(mock_post):
 
     mock_post.side_effect = submit
 
-    result = call_transcribe_service.apply(args=[job.pk], throw=False)
+    with capture_audit() as events:
+        result = call_transcribe_service.apply(args=[job.pk], throw=False)
+
+    failed, succeeded = find_events(events, "ai_service.transcript.submit")
+    assert failed["event"]["outcome"] == "failure"
+    assert succeeded["event"]["outcome"] == "success"
+    for event in (failed, succeeded):
+        assert event["lasuite"]["details"]["ai_job_id"] == str(job.pk)
+        assert event["service"]["target"]["name"] == "summary"
+    assert succeeded["lasuite"]["details"]["summary_job_id"] == "retried-transcript"
+    request_ids = [event["http"]["request"]["id"] for event in (failed, succeeded)]
+    assert len(set(request_ids)) == 2
+    assert request_ids == [
+        call.kwargs["headers"]["X-Request-ID"] for call in mock_post.call_args_list
+    ]
 
     assert result.successful(), result.result
     assert result.result == job.pk
@@ -277,3 +294,36 @@ def test_concurrent_transcription_submissions_call_service_once(mock_post):
     job.refresh_from_db()
     assert job.remote_job_id == "one-remote-transcript"
     assert file.ai_jobs.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "operation", ["core.tasks.file.store_result", "core.models.AiFileJob.save"]
+)
+def test_task_result_publication_failure_audited_after_rollback(operation):
+    """Audit either publication failure after the database transaction has ended."""
+    job = factories.AiFileJobFactory(
+        type=AiJobTypeChoices.TRANSCRIPT, status=AiJobStatusChoices.PENDING
+    )
+    log = audit.log
+
+    def log_after_rollback(*args, **kwargs):
+        assert not connection.in_atomic_block
+        log(*args, **kwargs)
+
+    with (
+        capture_audit() as events,
+        patch(operation, autospec=True, side_effect=DatabaseError("write failed")),
+        patch("core.tasks.file.audit.log", side_effect=log_after_rollback),
+        pytest.raises(DatabaseError, match="write failed"),
+    ):
+        handle_transcript_received(job.remote_job_id, url=None)
+
+    [publication] = find_events(events, "file.ai_job.transcript.result.store")
+    assert publication["event"]["outcome"] == "failure"
+    assert publication["error"]["type"] == "DatabaseError"
+    assert publication["entity"]["target"]["id"] == str(job.file_id)
+    assert publication["lasuite"]["details"]["ai_job_id"] == str(job.pk)
+    job.refresh_from_db()
+    assert job.status == AiJobStatusChoices.PENDING
+    assert job.result_object.published_at is None
