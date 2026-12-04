@@ -15,6 +15,7 @@ from django.utils import timezone
 
 import pytest
 from kombu.exceptions import OperationalError
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core import factories
 from core.admin import (
@@ -57,7 +58,9 @@ def fixture_merge_admin_client(client):
         yield client
 
 
-def test_user_admin_merge_transfers_data_after_confirmation(merge_admin_client):
+def test_user_admin_merge_transfers_data_after_confirmation(
+    merge_admin_client, django_capture_on_commit_callbacks
+):
     """The action reviews both accounts before moving owned records and deleting one."""
     client = merge_admin_client
     source, target = factories.UserFactory.create_batch(2)
@@ -65,14 +68,22 @@ def test_user_admin_merge_transfers_data_after_confirmation(merge_admin_client):
     trashed_file = factories.FileFactory(creator=source, deleted_at=timezone.now())
     usage = factories.TranscriptionUsageFactory(user=source, ignored=True)
     target_usage = factories.TranscriptionUsageFactory(user=target)
-    response = client.post(
-        reverse("admin:core_user_changelist"),
-        {
-            "action": "merge_users_action",
-            "_selected_action": str(source.pk),
-            "index": 0,
-        },
-    )
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        response = client.post(
+            reverse("admin:core_user_changelist"),
+            {
+                "action": "merge_users_action",
+                "_selected_action": str(source.pk),
+                "index": 0,
+            },
+        )
+    [action] = find_events(events, "admin.user.action")
+    assert action["event"]["outcome"] == "success"
+    assert action["lasuite"]["details"] == {
+        "admin_action": "merge_users_action",
+        "count": 1,
+    }
+    assert not find_events(events, "admin.user.merge")
     url = reverse("admin:core_user_merge")
     assert response.url == f"{url}?source={source.pk}"
     response = client.get(response.url)
@@ -88,7 +99,13 @@ def test_user_admin_merge_transfers_data_after_confirmation(merge_admin_client):
     assert File.objects.filter(creator=source).count() == 2
     assert TranscriptionUsage.objects.filter(pk=usage.pk, user=source).exists()
 
-    response = client.post(url, {**data, "confirm": "Confirm merge"})
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        response = client.post(url, {**data, "confirm": "Confirm merge"})
+        assert not find_events(events, "admin.user.merge")
+    [merge] = find_events(events, "admin.user.merge")
+    assert merge["event"]["outcome"] == "success"
+    assert merge["user"]["target"]["id"] == str(target.pk)
+    assert merge["lasuite"]["details"]["source_user_id"] == str(source.pk)
     assert response.url == reverse("admin:core_user_change", args=[target.pk])
     assert not User.objects.filter(pk=source.pk).exists()
     assert set(File.objects.filter(creator=target).values_list("pk", flat=True)) == {
@@ -164,7 +181,9 @@ def test_user_admin_merge_requires_superuser(client):
         },
     }
 )
-def test_user_admin_creation_validates_password(client, password, error_code):
+def test_user_admin_creation_validates_password(
+    client, password, error_code, django_capture_on_commit_callbacks
+):
     """The admin add view rejects weak passwords and accepts a strong 12-character one."""
     admin_user = factories.UserFactory(is_staff=True, is_superuser=True)
     client.force_login(admin_user)
@@ -188,18 +207,24 @@ def test_user_admin_creation_validates_password(client, password, error_code):
         )
 
     user_count = User.objects.count()
-    response = client.post(url, data)
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        response = client.post(url, data)
 
     if error_code:
         assert response.status_code == 200
         errors = response.context["adminform"].form.errors.as_data()
         assert error_code in [error.code for error in errors["password2"]]
         assert User.objects.count() == user_count
+        assert not find_events(events, "admin.user.create")
     else:
         assert response.status_code == 302
         assert User.objects.count() == user_count + 1
         user = User.objects.exclude(pk=admin_user.pk).get()
         assert user.check_password(password)
+        [creation] = find_events(events, "admin.user.create")
+        assert creation["event"]["outcome"] == "success"
+        assert creation["user"]["target"]["id"] == str(user.pk)
+        assert password not in str(creation)
 
 
 @override_settings(
@@ -295,7 +320,9 @@ def test_storage_object_admin_is_view_only(client):
         },
     }
 )
-def test_transcription_usage_admin_only_edits_ignore_fields(client):
+def test_transcription_usage_admin_only_edits_ignore_fields(
+    client, django_capture_on_commit_callbacks
+):
     """Admins can exempt and reinstate usage without changing the original charge."""
     admin_user = factories.UserFactory(is_staff=True, is_superuser=True)
     usage = factories.TranscriptionUsageFactory()
@@ -323,18 +350,27 @@ def test_transcription_usage_admin_only_edits_ignore_fields(client):
         == 200
     )
 
-    response = client.post(
-        url,
-        {
-            "ignored": "on",
-            "ignored_reason": "Support adjustment",
-            "duration_seconds": "0",
-            "user": str(admin_user.pk),
-            "ai_job_id": str(admin_user.pk),
-        },
-    )
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        response = client.post(
+            url,
+            {
+                "ignored": "on",
+                "ignored_reason": "Support adjustment",
+                "duration_seconds": "0",
+                "user": str(admin_user.pk),
+                "ai_job_id": str(admin_user.pk),
+            },
+        )
 
     assert response.status_code == 302
+    [event] = find_events(events, "admin.transcriptionusage.update")
+    assert event["entity"]["target"]["id"] == str(usage.pk)
+    assert event["user"]["id"] == str(admin_user.pk)
+    assert event["lasuite"]["details"]["changed_fields"] == [
+        "ignored",
+        "ignored_reason",
+    ]
+    assert "Support adjustment" not in str(event)
     usage.refresh_from_db()
     assert usage.ignored is True
     assert usage.ignored_reason == "Support adjustment"
@@ -389,19 +425,27 @@ def test_transcription_usage_admin_disallows_create(client, method):
 
 @pytest.mark.parametrize("is_superuser, expected_status", [(True, 302), (False, 403)])
 def test_transcription_usage_admin_delete_permission(
-    client, is_superuser, expected_status
+    client, is_superuser, expected_status, django_capture_on_commit_callbacks
 ):
     """Django admin allows deletion only to users with delete permission."""
     client.force_login(factories.UserFactory(is_staff=True, is_superuser=is_superuser))
     usage = factories.TranscriptionUsageFactory()
 
-    response = client.post(
-        reverse("admin:core_transcriptionusage_delete", args=[usage.pk]),
-        {"post": "yes"},
-    )
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        response = client.post(
+            reverse("admin:core_transcriptionusage_delete", args=[usage.pk]),
+            {"post": "yes"},
+        )
 
     assert response.status_code == expected_status
     assert TranscriptionUsage.objects.filter(pk=usage.pk).exists() is not is_superuser
+    deletions = find_events(events, "admin.transcriptionusage.delete")
+    if is_superuser:
+        [deletion] = deletions
+        assert deletion["event"]["outcome"] == "success"
+        assert deletion["entity"]["target"]["id"] == str(usage.pk)
+    else:
+        assert not deletions
 
 
 @pytest.mark.parametrize("admin_class", [AiFileJobAdmin, AiFileJobInline])
@@ -881,16 +925,21 @@ def test_file_admin_bulk_delete_selected_files(client):
     assert response.status_code == 200
     assert b"Delete multiple objects" in response.content
 
-    response = client.post(
-        changelist_url,
-        data={
-            "action": "delete_selected",
-            "_selected_action": selected_ids,
-            "post": "yes",
-        },
-    )
+    with capture_audit() as events:
+        response = client.post(
+            changelist_url,
+            data={
+                "action": "delete_selected",
+                "_selected_action": selected_ids,
+                "post": "yes",
+            },
+        )
 
     assert response.status_code == 302
+    deletions = find_events(events, "admin.file.delete")
+    assert len(deletions) == len(files)
+    assert {event["entity"]["target"]["id"] for event in deletions} == set(selected_ids)
+    assert all(event["user"]["id"] == str(admin_user.pk) for event in deletions)
     assert not File.objects.filter(id__in=selected_ids).exists()
     assert not any(default_storage.exists(key) for key in storage_keys)
 

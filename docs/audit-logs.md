@@ -19,7 +19,8 @@ request.
   `url.path`. The path excludes the query string. Look for an outcome reason in
   `event.reason`, a safe error code or type in `error.message` or `error.type`,
   and operation-specific fields under `lasuite.details`. `event.duration`,
-  when present, is elapsed nanoseconds. Request and management command events use automatic timing; background events report operation duration.
+  when present, is elapsed nanoseconds. Request, management command, and admin
+  events use automatic timing; background events report operation duration.
 - **File and actor.** File-scoped events carry the file UUID in
   `entity.target.id` and available file metadata in `entity.target.raw`
   (`filename`, `size`, `mimetype`). When an account is known, look for `user.id`
@@ -77,9 +78,6 @@ Mobile authentication events carry the authentication method in
 `lasuite.auth.method` (`oidc` for the PKCE exchange and `jwt` for refresh and
 revocation).
 Token values, authorization codes, and PKCE verifiers are excluded.
-
-Password sign-in records `lasuite.auth.method = password` on `user.login`.
-Admin logout records `session`.
 
 ### Files
 
@@ -240,6 +238,23 @@ actor and identify the destination in `service.target.name` (`summary` or
 `X-Request-ID` and record that value in `http.request.id`. An inline call
 reuses the current Django request ID. A background call generates its own ID.
 Storing an empty transcript without a download has no transfer request ID.
+
+### Django admin
+
+Password sign-in records `lasuite.auth.method = password` on `user.login`.
+Subsequent admin actions and logout record `session`, which is how Django
+authenticates those requests.
+
+Use `user.id` to identify the administrator and `entity.target.id` to find
+the affected record when available.
+Failed admin writes record the qualified exception class in `error.type`.
+
+| Action | When it is emitted | Success | Failure or denial |
+| --- | --- | --- | --- |
+| `admin.<model>.create`, `.update`, `.delete` | An admin creates, changes, or deletes a user, file, access bypass email, or transcription usage record. Inline saves through these admins are also covered. | `success` after the write commits. Form events can include changed field names. | Deletion exceptions produce `failure` with the exception class. An invalid form that makes no change emits no write event. |
+| `admin.file.delete` | An admin confirms a single-file deletion, a bulk deletion, or removal of a file from a user’s inline form. | One `success` per file after the deletion request commits, with the admin ID and file ID. Use `file.purge` with the same file ID to verify storage cleanup. | An exception during a direct or bulk file deletion produces `failure` for the affected file. |
+| `admin.<model>.action` | An admin invokes a bulk action on an audited model. | `success` when the action finishes and its writes commit. Details include `admin_action` and the selection `count`. Individual rows may be skipped by the action. | An exception propagated by the action produces `failure` with the exception class. |
+| `admin.user.merge` | An admin confirms an account merge, or a request is refused for insufficient merge permissions. | `success` after the merge commits, with the source and destination account IDs. | `denied` for insufficient permissions. A missing account or integrity error during the merge produces `failure`. |
 
 ### Management commands
 
