@@ -10,6 +10,7 @@ from unittest.mock import patch
 from django.db import connections
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -77,7 +78,9 @@ def test_api_files_webhook_serializes_same_job(settings):
     dispatch.assert_called_once()
 
 
-def test_api_files_webhook_rolls_back_failure(settings):
+def test_api_files_webhook_rolls_back_failure(
+    settings, django_capture_on_commit_callbacks
+):
     """An error during webhook handling must roll back job and quota changes."""
     job = factories.AiFileJobFactory(
         type=AiJobTypeChoices.TRANSCRIPT, status=AiJobStatusChoices.PENDING
@@ -86,6 +89,8 @@ def test_api_files_webhook_rolls_back_failure(settings):
     settings.AI_WEBHOOK_API_KEY = "good-key"
 
     with (
+        capture_audit() as events,
+        django_capture_on_commit_callbacks(execute=True),
         patch(
             "core.api.viewsets.analytics.capture_event",
             side_effect=RuntimeError("Analytics failed"),
@@ -108,6 +113,12 @@ def test_api_files_webhook_rolls_back_failure(settings):
     assert job.status == AiJobStatusChoices.PENDING
     assert job.failure_reason == ""
     assert not usage.ignored
+    [event] = find_events(events, "webhook.ai_service.process")
+    assert event["event"]["outcome"] == "failure"
+    assert event["http"]["response"]["status_code"] == 500
+    assert event["error"] == {"type": "builtins.RuntimeError"}
+    assert event["lasuite"]["details"]["ai_job_id"] == str(job.pk)
+    assert "disposition" not in event["lasuite"]["details"]
 
 
 def test_api_files_transcribe_webhook_anonymous(caplog):
@@ -123,8 +134,8 @@ def test_api_files_transcribe_webhook_anonymous(caplog):
 
 
 def test_api_files_transcribe_webhook_bad_token(caplog):
-    """Anonymous users should not be allowed to call webhook."""
-    with caplog.at_level(logging.WARNING):
+    """Audit the denied callback without copying its credentials."""
+    with caplog.at_level(logging.WARNING), capture_audit() as events:
         response = APIClient().post(
             "/api/v1.0/ai-jobs/webhook/",
             {},
@@ -133,29 +144,47 @@ def test_api_files_transcribe_webhook_bad_token(caplog):
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     assert "Bad Authorization header (ip:" in caplog.text
+    [event] = find_events(events, "webhook.ai_service.process")
+    assert event["lasuite"]["outcome"] == "denied"
+    assert event["lasuite"]["auth"]["method"] == "none"
+    assert "bad-key" not in str(event)
 
 
+@pytest.mark.parametrize("authorization", ["Bearer good-key", "good-key"])
 @patch("core.api.viewsets.handle_transcript_received")
-def test_api_files_transcribe_webhook_authenticated(mock_task, settings):
+def test_api_files_transcribe_webhook_authenticated(
+    mock_task, settings, django_capture_on_commit_callbacks, authorization
+):
     """Calls to the webhook with a proper API key should be accepted"""
 
     ai_file_job = factories.AiFileJobFactory(
         type=AiJobTypeChoices.TRANSCRIPT, status=AiJobStatusChoices.PENDING
     )
     settings.AI_WEBHOOK_API_KEY = "good-key"
-    response = APIClient().post(
-        "/api/v1.0/ai-jobs/webhook/",
-        {
-            "job_id": ai_file_job.remote_job_id,
-            "type": "transcript",
-            "status": "success",
-            "transcription_data_url": "http://example.com/transcription.json",
-        },
-        headers={"Authorization": "Bearer good-key"},
-    )
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        response = APIClient().post(
+            "/api/v1.0/ai-jobs/webhook/",
+            {
+                "job_id": ai_file_job.remote_job_id,
+                "type": "transcript",
+                "status": "success",
+                "transcription_data_url": "http://example.com/transcription.json",
+            },
+            headers={"Authorization": authorization},
+        )
+        assert not find_events(events, "webhook.ai_service.process")
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {"message": "Event processed."}
+    [event] = find_events(events, "webhook.ai_service.process")
+    assert event["event"]["outcome"] == "success"
+    assert event["lasuite"]["auth"]["method"] == "bearer"
+    assert "good-key" not in str(event)
+    assert event["http"]["response"]["status_code"] == 200
+    assert event["lasuite"]["details"]["disposition"] == "processed"
+    assert event["lasuite"]["details"]["summary_job_id"] == ai_file_job.remote_job_id
+    assert event["lasuite"]["details"]["ai_job_id"] == str(ai_file_job.pk)
+    assert "transcription.json" not in str(event)
 
     assert mock_task.apply_async.called
     assert mock_task.apply_async.call_args[1]["args"] == [
@@ -190,29 +219,44 @@ def test_api_files_transcribe_webhook_no_audio_in_file(settings):
     assert ai_file_job.status == AiJobStatusChoices.SUCCESS
 
 
-def test_api_files_transcribe_webhook_authenticated_already_success(settings):
-    """Calls for an AI job that is already successful shouldn't do anything"""
+@pytest.mark.parametrize(
+    "job_status", [AiJobStatusChoices.SUCCESS, AiJobStatusChoices.FAILED]
+)
+def test_api_files_transcribe_webhook_already_terminal(
+    settings, job_status, django_capture_on_commit_callbacks
+):
+    """Audit the ignored delivery with its current terminal job state."""
 
     ai_file_job = factories.AiFileJobFactory(type=AiJobTypeChoices.TRANSCRIPT)
-    ai_file_job.status = AiJobStatusChoices.SUCCESS
+    ai_file_job.status = job_status
     ai_file_job.save()
 
     settings.AI_WEBHOOK_API_KEY = "good-key"
-    response = APIClient().post(
-        "/api/v1.0/ai-jobs/webhook/",
-        {
-            "job_id": ai_file_job.remote_job_id,
-            "type": "transcript",
-            "status": "success",
-            "transcription_data_url": "http://example.com/transcription.json",
-        },
-        headers={"Authorization": "Bearer good-key"},
-    )
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        response = APIClient().post(
+            "/api/v1.0/ai-jobs/webhook/",
+            {
+                "job_id": ai_file_job.remote_job_id,
+                "type": "transcript",
+                "status": "success",
+                "transcription_data_url": "http://example.com/transcription.json",
+            },
+            headers={"Authorization": "Bearer good-key"},
+        )
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {
-        "message": "AI file job already in success state, ignoring."
+        "message": f"AI file job already in {job_status} state, ignoring."
     }
+    [event] = find_events(events, "webhook.ai_service.process")
+    assert event["event"]["outcome"] == "unknown"
+    assert event["entity"]["target"]["id"] == str(ai_file_job.file_id)
+    assert event["user"]["id"] == str(ai_file_job.file.creator_id)
+    details = event["lasuite"]["details"]
+    assert details["disposition"] == "ignored"
+    assert details["ignore_reason"] == "job_already_terminal"
+    assert details["job_status"] == job_status
+    assert details["callback_status"] == "success"
 
 
 @patch("core.api.viewsets.handle_transcript_received")
@@ -236,24 +280,43 @@ def test_api_files_transcribe_webhook_invalid_payload(mock_task, settings):
 
 
 @patch("core.api.viewsets.handle_transcript_received")
-def test_api_files_transcribe_webhook_unknown_job_id(mock_task, settings):
-    """Unknown jobs should be ignored without dispatching tasks."""
+@pytest.mark.parametrize(
+    "job_id", ["missing-job-id", "https://example.test/?token=private"]
+)
+def test_api_files_transcribe_webhook_unknown_job_id(
+    mock_task, settings, job_id, django_capture_on_commit_callbacks
+):
+    """Audit unmatched callbacks without recording arbitrary identifier text."""
     settings.AI_WEBHOOK_API_KEY = "good-key"
 
-    response = APIClient().post(
-        "/api/v1.0/ai-jobs/webhook/",
-        {
-            "job_id": "missing-job-id",
-            "type": "transcript",
-            "status": "success",
-            "transcription_data_url": "http://example.com/transcription.json",
-        },
-        headers={"Authorization": "Bearer good-key"},
-    )
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        response = APIClient().post(
+            "/api/v1.0/ai-jobs/webhook/",
+            {
+                "job_id": job_id,
+                "type": "transcript",
+                "status": "success",
+                "transcription_data_url": "http://example.com/transcription.json",
+            },
+            headers={"Authorization": "Bearer good-key"},
+        )
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {"message": "No AI file job found for job ID, ignoring."}
     assert mock_task.apply_async.call_count == 0
+    [event] = find_events(events, "webhook.ai_service.process")
+    assert event["event"]["outcome"] == "unknown"
+    assert event["http"]["response"]["status_code"] == 200
+    assert "entity" not in event
+    assert "user" not in event
+    details = event["lasuite"]["details"]
+    assert details["disposition"] == "ignored"
+    assert details["ignore_reason"] == "job_not_found"
+    if job_id == "missing-job-id":
+        assert details["summary_job_id"] == job_id
+    else:
+        assert "summary_job_id" not in details
+        assert "token=private" not in str(event)
 
 
 @patch("core.api.viewsets.store_summary")

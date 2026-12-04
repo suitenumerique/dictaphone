@@ -25,6 +25,7 @@ class AiWebhookAuthentication(BaseAuthentication):
 
         authorization_header: str = request.headers.get("Authorization") or ""
 
+        # Existing callers can supply the key without the Bearer prefix.
         if not settings.AI_WEBHOOK_API_KEY or not secrets.compare_digest(
             authorization_header.removeprefix("Bearer "), settings.AI_WEBHOOK_API_KEY
         ):
