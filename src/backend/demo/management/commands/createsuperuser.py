@@ -3,12 +3,14 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import CommandError
+
+from lasuite.future.logging.audit.management import AuditedCommand
 
 UserModel = get_user_model()
 
 
-class Command(BaseCommand):
+class Command(AuditedCommand):
     """Management command to create a superuser from and email and password."""
 
     help = "Create a superuser with an email and a password"
@@ -36,11 +38,14 @@ class Command(BaseCommand):
         except UserModel.DoesNotExist:
             user = UserModel(admin_email=email)
             message = "Superuser created successfully."
+            change = "created"
         else:
             if user.is_superuser and user.is_staff:
                 message = "Superuser already exists."
+                change = "password_reset"
             else:
                 message = "User already existed and was upgraded to superuser."
+                change = "promoted"
 
         try:
             validate_password(options["password"], user=user)
@@ -51,5 +56,8 @@ class Command(BaseCommand):
         user.is_staff = True
         user.set_password(options["password"])
         user.save()
+        details = {"account_change": change, "user_target": {"id": str(user.pk)}}
+        self.audit_details.update(details)
+        self.audit_event("user.superuser.change", after_commit=True, **details)
 
         self.stdout.write(self.style.SUCCESS(message))

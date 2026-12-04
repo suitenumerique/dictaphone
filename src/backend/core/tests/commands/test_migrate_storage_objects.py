@@ -16,6 +16,7 @@ from django.utils import timezone
 
 import pytest
 from botocore.exceptions import ClientError
+from lasuite.future.logging.audit.testing import capture_audit
 
 from core import factories, models, storage_migration
 from core.configuration import clear_configuration_cache
@@ -128,10 +129,13 @@ def test_transfer_preserves_identity_metadata_and_every_file_field(artifact, lif
         original_file_data_delete_at=timezone.now() - timedelta(minutes=1),
     )
     before = models.File.objects.values().get(pk=a.file.pk)
-    with patch.object(
-        models.File, "save", side_effect=AssertionError("policy changed")
+    with (
+        capture_audit() as events,
+        patch.object(models.File, "save", side_effect=AssertionError),
     ):
         assert "migrated=1" in run(a.obj)
+    actions = [event["event"]["action"] for event in events]
+    assert actions == ["storage.object.migrate", "management.command"]
     a.obj.refresh_from_db()
     assert a.obj.storage_bucket_name == "destination"
     assert a.obj.checksum_type == "FULL_OBJECT"

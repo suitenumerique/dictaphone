@@ -3,7 +3,9 @@
 import time
 from uuid import UUID
 
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import CommandError
+
+from lasuite.future.logging.audit.management import AuditedCommand
 
 from core.models import ObjectStorageObject
 from core.storage_migration import CLEANUP_SOURCE, inspect_objects, migrate_object
@@ -27,7 +29,7 @@ def _migrate_objects(objects, *, source_bucket):
             yield obj_id, exc
 
 
-class Command(BaseCommand):
+class Command(AuditedCommand):
     """Bounded, restartable migration driven entirely by tracked object rows."""
 
     help = (
@@ -71,6 +73,7 @@ class Command(BaseCommand):
         counts = dict.fromkeys(
             ("aligned", "migrated", "deferred", "failed", "skipped"), 0
         )
+        self.audit_details["objects"] = counts
         processed = 0
         failures = []
         last_progress = time.monotonic()
@@ -84,13 +87,21 @@ class Command(BaseCommand):
             )
             processed_before_batch = processed
             for obj_id, outcome in results:
+                error_type = None
                 if isinstance(outcome, Exception):
                     # A bad artifact must not prevent independent transfers.
-                    failures.append((obj_id, type(outcome).__name__))
+                    error_type = type(outcome).__name__
+                    failures.append((obj_id, error_type))
                     result = "failed"
                 else:
                     result = outcome
                 counts[result] += 1
+                if not options["dry_run"] and result in {"migrated", "failed"}:
+                    self.audit_event(
+                        "storage.object.migrate",
+                        target={"id": str(obj_id), "sub_type": "objectstorageobject"},
+                        error_type=error_type,
+                    )
                 processed += 1
                 cursor = obj_id
                 last_progress = self._write_progress_if_due(

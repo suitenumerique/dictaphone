@@ -81,10 +81,11 @@ session.headers.update({"User-Agent": settings.APP_EXTERNAL_USER_AGENT})
 
 @app.task(queue=BACKEND_QUEUE)
 @transaction.atomic
-def process_file_deletion(file_id):
+def process_file_deletion(file_id, *, audit_context=None):
     """
     Process the deletion of a file.
     Delete its storage objects before removing the database record.
+    Preserve the originating command's audit context if cleanup is deferred.
     """
     logger.info("Processing file deletion for %s", file_id)
     try:
@@ -97,16 +98,16 @@ def process_file_deletion(file_id):
         logger.error("To process a file deletion, it must be hard deleted first.")
         return
 
-    if _defer_audio_cleanup(file, process_file_deletion):
+    if _defer_audio_cleanup(file, process_file_deletion, audit_context=audit_context):
         return
 
-    delete_file_objects(file)
+    delete_file_objects(file, audit_context=audit_context)
 
 
 @app.task(queue=BACKEND_QUEUE)
 @transaction.atomic
-def process_original_file_data_deletion(file_id):
-    """Delete only original source file data and keep DB record."""
+def process_original_file_data_deletion(file_id, *, audit_context=None):
+    """Delete only original file data, preserving command attribution on retries."""
     logger.info("Processing original file data deletion for %s", file_id)
     try:
         file = File.objects.select_for_update(no_key=True).get(id=file_id)
@@ -118,20 +119,24 @@ def process_original_file_data_deletion(file_id):
         return
     file.lifecycle_state = FileLifecycleStateChoices.PENDING_ORIGINAL_DATA_DELETION
     file.save(update_fields=["lifecycle_state"])
-    if _defer_audio_cleanup(file, process_original_file_data_deletion):
+    if _defer_audio_cleanup(
+        file, process_original_file_data_deletion, audit_context=audit_context
+    ):
         return
-    delete_file_objects(file, original_only=True)
+    delete_file_objects(file, original_only=True, audit_context=audit_context)
     file.lifecycle_state = FileLifecycleStateChoices.ORIGINAL_DATA_DELETED
     file.save(update_fields=["lifecycle_state"])
 
 
-def _defer_audio_cleanup(file, task):
+def _defer_audio_cleanup(file, task, *, audit_context):
     """Keep keys and tombstones until outstanding signed uploads expire."""
     deadline = file.audio_jobs.aggregate(deadline=Max("expires_at"))["deadline"]
     if deadline and deadline > timezone.now():
         countdown = ceil((deadline - timezone.now()).total_seconds()) + 1
+        # A deferred task can execute in a different worker after the command exits.
+        kwargs = {"audit_context": audit_context} if audit_context is not None else None
         transaction.on_commit(
-            lambda: task.apply_async(args=[file.id], countdown=countdown)
+            lambda: task.apply_async(args=[file.id], kwargs=kwargs, countdown=countdown)
         )
         return True
     return False

@@ -15,6 +15,7 @@ from django.utils import timezone
 
 import pytest
 from botocore.exceptions import BotoCoreError, ClientError
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from storages.backends.s3 import S3Storage
 
 from core import factories, models
@@ -294,6 +295,35 @@ def test_original_cleanup_preserves_results_until_file_deletion(bulk):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_purge_audit_follows_storage_cleanup():
+    """Emit the file-level purge only after all of its objects were removed."""
+    file = factories.FileFactory()
+    file.soft_delete()
+    file.hard_delete()
+    transport = Mock()
+    transport.delete.side_effect = OSError("signed-url-secret")
+    with capture_audit() as events:
+        with (
+            patch("core.object_storage.get_storage_for_object", return_value=transport),
+            pytest.raises(OSError),
+        ):
+            process_file_deletion(file.pk)
+        assert not find_events(events, "file.purge")
+        [failed] = find_events(events, "storage.object.delete")
+        assert failed["event"]["outcome"] == "failure"
+        assert failed["error"]["type"] == "OSError"
+        assert "signed-url-secret" not in str(failed)
+        assert models.File.objects.filter(pk=file.pk).exists()
+
+        process_file_deletion(file.pk)
+
+    [purge] = find_events(events, "file.purge")
+    assert purge["entity"]["target"]["id"] == str(file.pk)
+    assert purge["event"]["outcome"] == "success"
+    assert not models.File.objects.filter(pk=file.pk).exists()
+
+
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "task", [process_file_deletion, process_original_file_data_deletion]
 )
@@ -307,7 +337,7 @@ def test_lifecycle_cleanup_commits_all_tombstones_before_storage_failure(task):
         file.hard_delete()
     expected_count = 3 if task is process_file_deletion else 2
 
-    def fail_after_commit(_obj):
+    def fail_after_commit(_obj, **_kwargs):
         assert not connection.in_atomic_block
         objects = models.ObjectStorageObject.objects.filter(file_identifier=file_id)
         assert objects.filter(state="deleting").count() == expected_count
@@ -414,17 +444,39 @@ def test_failed_cleanup_can_be_retried_after_owner_job_deletion(
         ClientError({"Error": {"Code": "AccessDenied"}}, "DeleteObject"),
     ],
 )
-def test_cleanup_continues_after_individual_deletion_failures(error):
+def test_cleanup_continues_after_individual_deletion_failures(
+    error, django_capture_on_commit_callbacks
+):
     """Failed objects remain retryable while later objects are still deleted."""
     job = factories.AiFileJobFactory()
     objects = list(job.file.storage_objects.order_by("pk"))
     assert len(objects) == 3
     job.file.storage_objects.update(state="deleting")
     stdout, stderr = StringIO(), StringIO()
-    with patch("core.object_storage.get_storage_for_object") as storage:
+    with (
+        capture_audit() as events,
+        patch("core.object_storage.get_storage_for_object") as storage,
+    ):
         storage.return_value.delete.side_effect = [error, error, None]
-        with pytest.raises(CommandError, match="2 deletions failed"):
+        with (
+            django_capture_on_commit_callbacks(execute=True),
+            pytest.raises(CommandError, match="2 deletions failed"),
+        ):
             call_command("cleanup_storage_objects", stdout=stdout, stderr=stderr)
+    [run] = find_events(events, "management.command")
+    run_id = run["lasuite"]["details"]["run_id"]
+    deletions = find_events(events, "storage.object.delete")
+    assert [event["event"]["outcome"] for event in deletions] == [
+        "failure",
+        "failure",
+        "success",
+    ]
+    for event, obj in zip(deletions, objects, strict=True):
+        details = event["lasuite"]["details"]
+        assert details["object_id"] == str(obj.pk)
+        assert details["run_id"] == run_id
+        assert details["command"] == "cleanup_storage_objects"
+    assert "private provider response" not in str(events)
     assert [call.args[0] for call in storage.return_value.delete.call_args_list] == [
         obj.key for obj in objects
     ]
@@ -543,11 +595,11 @@ def test_cleanup_rechecks_current_owner_retention_before_deleting():
         metadata_checked_at=now + timedelta(hours=1),
     )
 
-    def change_owner_before_lock(candidate, *, respect_retention):
+    def change_owner_before_lock(candidate, **kwargs):
         models.File.objects.filter(pk=file.pk).update(
             lifecycle_state=models.FileLifecycleStateChoices.ACTIVE
         )
-        return delete_object(candidate, respect_retention=respect_retention)
+        return delete_object(candidate, **kwargs)
 
     stdout = StringIO()
     with (
@@ -558,7 +610,9 @@ def test_cleanup_rechecks_current_owner_retention_before_deleting():
         patch("core.object_storage.get_storage_for_object") as storage,
     ):
         call_command("cleanup_storage_objects", stdout=stdout)
-    delete.assert_called_once_with(obj, respect_retention=True)
+    delete.assert_called_once()
+    assert delete.call_args.args == (obj,)
+    assert delete.call_args.kwargs["respect_retention"] is True
     storage.assert_not_called()
     obj.refresh_from_db()
     assert obj.state == "deleting"

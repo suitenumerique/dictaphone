@@ -1,12 +1,13 @@
 """Reconcile pending object records against their persisted storage locations."""
 
-from time import monotonic
+from time import monotonic, monotonic_ns
 
 from django.core.exceptions import ImproperlyConfigured
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import CommandError
 from django.utils import timezone
 
 from botocore.exceptions import BotoCoreError, ClientError
+from lasuite.future.logging.audit.management import AuditedCommand
 
 from core.models import ObjectStorageObject
 from core.object_storage import head_object, metadata_values
@@ -50,7 +51,7 @@ def reconcile_object(obj, *, dry_run):
     return state if updated else "skipped"
 
 
-class Command(BaseCommand):
+class Command(AuditedCommand):
     """Check pending storage locations in a single physical bucket."""
 
     help = "Mark pending object records as available or deleted based on storage HEAD"
@@ -74,14 +75,27 @@ class Command(BaseCommand):
             storage_bucket_name=bucket, state=ObjectStorageObject.State.PENDING
         ).order_by("pk")[:limit]
         counts = dict.fromkeys(("available", "deleted", "skipped", "failed"), 0)
+        self.audit_details["objects"] = counts
         last_progress = monotonic()
         for obj in objects.iterator(chunk_size=batch_size):
+            error_type = None
+            started_at = monotonic_ns()
             try:
                 outcome = reconcile_object(obj, dry_run=options["dry_run"])
             except (BotoCoreError, ClientError, ImproperlyConfigured, OSError) as exc:
-                self.stderr.write(f"object={obj.pk}: {type(exc).__name__}")
+                error_type = type(exc).__name__
+                self.stderr.write(f"object={obj.pk}: {error_type}")
                 outcome = "failed"
             counts[outcome] += 1
+            if not options["dry_run"] and outcome != "skipped":
+                self.audit_event(
+                    "storage.object.reconcile",
+                    target={"id": str(obj.pk), "sub_type": "objectstorageobject"},
+                    file_id=str(obj.file_identifier),
+                    state=outcome if error_type is None else None,
+                    error_type=error_type,
+                    duration=monotonic_ns() - started_at,
+                )
             now = monotonic()
             if now - last_progress >= PROGRESS_INTERVAL_SECONDS:
                 self.stdout.write(
