@@ -1,6 +1,6 @@
 # Audit logs
 
-The Django backend (web and Celery) emits structured JSON audit events to standard output. Filter by
+The Django backend (web and Celery) and the audio extractor worker emit structured JSON audit events to standard output. Filter by
 `service.name` and `event.action` to find the operation you want to investigate.
 
 Web and mobile actions are audited at the backend when they make a request.
@@ -25,7 +25,8 @@ request.
   (`filename`, `size`, `mimetype`). When an account is known, look for `user.id`
   and the OIDC subject in `lasuite.actor.sub`. Set
   `AUDIT_LOG_PERSONAL_DATA=true` to include account email and full name where
-  available.
+  available. To include those fields in worker events, enable the setting in
+  both the backend and the worker.
 - **Emitting process.** `service.name` identifies the service and
   `service.node.roles` lists the process roles. Each entry point supplies
   defaults. Set `AUDIT_LOG_SERVICE_NAME` or the comma-separated
@@ -235,3 +236,37 @@ actor and identify the destination in `service.target.name` (`summary` or
 `X-Request-ID` and record that value in `http.request.id`. An inline call
 reuses the current Django request ID. A background call generates its own ID.
 Storing an empty transcript without a download has no transfer request ID.
+
+### Audio worker API
+
+| Action | When it is emitted | Success | Failure or denial |
+| --- | --- | --- | --- |
+| `file.audio_job.claim` | The backend issues a job to a worker or rejects its request. Idle polls emit no event. | `success` (`200`) with the file target, `audio_job_id`, and worker `mode`. | `denied` or `failure` follows the API response status. |
+| `file.audio_job.complete` | A worker reports the result of an attempt. Events include the file target when the job is resolved. | `success` (`200`) when the backend accepts the report. The reported job outcome is stored separately as `reported_status`. | `denied` or `failure` follows the API response status. Examples include an invalid worker token, an expired or stale lease (`409`), and a file no longer eligible for processing (`410`). |
+
+These events exclude signed URLs and worker-supplied error text. Match them to
+worker processing events using `lasuite.details.audio_job_id`.
+
+## Audio extractor worker
+
+The default `service.name` is `dictaphone-audio-extractor` and
+`service.node.roles` defaults to `["worker"]` in the supervisor and its attempts.
+
+| Action | When it is emitted | Success | Failure |
+| --- | --- | --- | --- |
+| `file.transcode` | The worker processes an audio transcoding job. | `success` after downloading the source, converting it, and uploading the audio output. The event includes elapsed processing time. | `failure` at stage `download`, `convert`, `upload`, or `supervisor`, with elapsed processing time. |
+| `file.validate` | The worker processes an audio validation job. | `success` after downloading the audio and passing validation. The event includes elapsed processing time. | `failure` at stage `download`, `validate`, or `supervisor`, with elapsed processing time. |
+
+Both events carry `lasuite.details.audio_job_id`, the source path, and the file
+and creator context when the backend supplied it. A failure carries
+`event.reason = internal_error` and the stage in `lasuite.details.stage`.
+`error.message` contains an exception class or `timeout`. The supervisor
+also uses `worker_crash` when the child exits without completing before the
+processing deadline. The worker emits its processing event before posting
+completion to the backend. A rejected completion report can therefore follow
+a `success` processing event.
+
+The worker allocates a separate request ID for each source download and result
+upload. A retried download keeps the same ID. The processing event records the
+download ID in `http.request.id` and the upload ID, when present, in
+`lasuite.details.upload_request_id`.

@@ -55,7 +55,7 @@ class QueueHandler(BaseHTTPRequestHandler):
 
 
 def test_supervisor_runs_multiple_fresh_children_and_reports_results(
-    config, tmp_path, monkeypatch
+    config, tmp_path, monkeypatch, capfd
 ):
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -95,6 +95,12 @@ def test_supervisor_runs_multiple_fresh_children_and_reports_results(
             supervise(config)
         assert [result["id"] for result in server.completions] == ["job-0", "job-1"]
         assert all(result["status"] == "success" for result in server.completions)
+        events = [json.loads(line) for line in capfd.readouterr().out.splitlines()]
+        assert [event["lasuite"]["details"]["audio_job_id"] for event in events] == [
+            "job-0",
+            "job-1",
+        ]
+        assert all(event["event"]["action"] == "file.validate" for event in events)
         assert list(config.work_dir.iterdir()) == []
     finally:
         server.shutdown()

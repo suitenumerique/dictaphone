@@ -181,9 +181,11 @@ def _download(
     destination: Path,
     timeout: float,
     max_bytes: int,
+    *,
+    request_id: str | None = None,
 ) -> None:
     """Stream an input media object to the bounded work volume."""
-    target, headers = storage_target(url)
+    target, headers = storage_target(url, request_id=request_id)
     with get_session().get(
         target, headers=headers, stream=True, timeout=timeout, allow_redirects=False
     ) as response:
@@ -205,6 +207,8 @@ def _upload(
     source: Path,
     timeout: float,
     destination_headers: dict[str, str] | None = None,
+    *,
+    request_id: str | None = None,
 ) -> None:
     """Stream one PUT to storage or the gateway without automatic replay."""
     transfer_headers = {
@@ -213,7 +217,7 @@ def _upload(
         if key.lower() != "user-agent"
     }
     headers = {"Content-Type": "audio/ogg", **transfer_headers}
-    target, headers = storage_target(url, headers)
+    target, headers = storage_target(url, headers, request_id=request_id)
     if target != url:
         headers["Content-Length"] = str(source.stat().st_size)
     with source.open("rb") as media:

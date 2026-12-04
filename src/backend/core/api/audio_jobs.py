@@ -3,12 +3,14 @@
 import logging
 import math
 
+from lasuite.future.logging import audit
 from rest_framework import decorators, serializers, status, viewsets
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from core import audio_jobs
+from core.auditing import file_target
 from core.authentication.audio_workers import AudioWorkerAuthentication
 from core.models import AudioJob, AudioJobModeChoices
 
@@ -58,30 +60,50 @@ class AudioCompletionSerializer(serializers.Serializer):
         return attrs
 
 
-class AudioJobViewSet(viewsets.GenericViewSet):
+class AudioJobViewSet(audit.AuditViewMixin, viewsets.GenericViewSet):
     """Claim and complete work with a dedicated token for each processing mode."""
 
     authentication_classes = [AudioWorkerAuthentication]
     permission_classes = [AllowAny]  # Authentication itself requires the worker token.
     serializer_class = AudioCompletionSerializer
 
-    @decorators.action(detail=False, methods=["get"])
+    @decorators.action(
+        detail=False, methods=["get"], audit_action="file.audio_job.claim"
+    )
     def next(self, request, mode):
         """Return a claimed job or an empty queue response."""
         payload = audio_jobs.claim_next(mode)
-        return (
-            Response(payload)
-            if payload
-            else Response(status=status.HTTP_204_NO_CONTENT)
-        )
+        if payload is None:
+            self.audit_skip = True
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        self.audit_details = {"audio_job_id": payload["id"]}
+        self.audit_target = payload["audit_context"]["target"]
+        return Response(payload)
 
-    @decorators.action(detail=False, methods=["post"])
+    def get_audit_fields(self, status_code, error=None):
+        """Include the worker mode and authentication method in the audit event."""
+        fields = super().get_audit_fields(status_code, error)
+        fields["mode"] = self.kwargs["mode"]
+        fields["auth_method"] = "bearer"
+        return fields
+
+    @decorators.action(
+        detail=False, methods=["post"], audit_action="file.audio_job.complete"
+    )
     def complete(self, request, mode):
         """Persist one completion and schedule its successor after commit."""
         serializer = self.serializer_class(data=request.data, context={"mode": mode})
         serializer.is_valid(raise_exception=True)
+        self.audit_details = {
+            "audio_job_id": str(serializer.validated_data["id"]),
+            "reported_status": serializer.validated_data["status"],
+        }
         try:
-            audio_jobs.complete_job(mode, serializer.validated_data)
+            job = AudioJob.objects.select_related("file").get(
+                pk=serializer.validated_data["id"], mode=mode
+            )
+            self.audit_target = file_target(job.file)
+            audio_jobs.complete_job(job, serializer.validated_data)
         except AudioJob.DoesNotExist as exc:
             raise NotFound() from exc
         except audio_jobs.AudioFileUnavailable as exc:

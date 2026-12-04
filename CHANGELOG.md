@@ -11,3 +11,4 @@ and this project adheres to
 ### Added
 
 - ✨(backend) add structured audit logs
+- ✨(backend/audio-extractor) audit audio job processing

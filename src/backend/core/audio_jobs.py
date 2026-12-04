@@ -12,6 +12,7 @@ from django.utils import timezone
 from celery import current_app
 
 from core import analytics
+from core.auditing import worker_audit_fields
 from core.models import (
     AiFileJob,
     AiJobStatusChoices,
@@ -162,6 +163,7 @@ def _worker_payload(job):
         "id": str(job.pk),
         "job_kind": job.mode,
         "expires_at": job.expires_at.isoformat(),
+        "audit_context": worker_audit_fields(file),
         "source_url": generate_download_object_url(
             source_object,
             expires_in=settings.AUDIO_JOB_TIMEOUT_SECONDS,
@@ -272,11 +274,12 @@ def _capture_outcome(job, *, success):
 
 
 @transaction.atomic
-def complete_job(mode, data):
-    """Complete the current lease once and append the next stage or retry."""
-    job = AudioJob.objects.select_related("source_job", "file").get(
-        pk=data["id"], mode=mode
-    )
+def complete_job(job, data):
+    """Complete a resolved attempt once and append the next stage or retry.
+
+    The caller resolves the attempt in the worker's authorized mode. Re-read
+    its state under the file lock before accepting the report.
+    """
     file = File.objects.select_for_update().get(pk=job.file_id)
     job.refresh_from_db()
     if job.status in {AudioJobStatusChoices.SUCCESS, AudioJobStatusChoices.FAILED}:
@@ -302,7 +305,7 @@ def complete_job(mode, data):
     if job.expires_at <= now:
         # The next poll recovers the expired lease; reject late success here.
         raise AudioJobConflict("Attempt has expired.")
-    if data["status"] == "success" and mode == AudioJobModeChoices.TRANSCODING:
+    if data["status"] == "success" and job.mode == AudioJobModeChoices.TRANSCODING:
         obj = job.output_object
         observe_object(obj, publish=True)
         if obj.state != obj.State.AVAILABLE:
@@ -336,7 +339,7 @@ def complete_job(mode, data):
         _capture_outcome(job, success=False)
         _retry(job)
         return
-    if mode == AudioJobModeChoices.TRANSCODING:
+    if job.mode == AudioJobModeChoices.TRANSCODING:
         AudioJob.objects.create(
             file=file,
             mode=AudioJobModeChoices.VALIDATION,

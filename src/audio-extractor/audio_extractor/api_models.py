@@ -1,6 +1,6 @@
 """Pydantic models for the audio job API."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     AnyHttpUrl,
@@ -21,12 +21,20 @@ def _validate_url(value: str) -> str:
     return value
 
 
+class AudioAuditContext(BaseModel):
+    """File and account fields from the authenticated job API."""
+
+    target: dict[str, Any]
+    actor: dict[str, str | None] | None = None
+
+
 class AudioJob(BaseModel):
     """Common fields returned by an audio job next endpoint."""
 
     id: str = Field(min_length=1)
     source_url: str
     expires_at: AwareDatetime
+    audit_context: AudioAuditContext | None = None
 
     @field_validator("source_url")
     @classmethod

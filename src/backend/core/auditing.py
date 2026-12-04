@@ -24,6 +24,15 @@ def file_target(file):
     }
 
 
+def worker_audit_fields(file):
+    """Describe a file and its creator for its authenticated audio worker."""
+    user = file.creator
+    actor = {"id": str(user.pk), "sub": user.sub} if user else None
+    if actor and settings.AUDIT_LOG_PERSONAL_DATA:
+        actor.update(email=user.email, full_name=user.full_name)
+    return {"actor": actor, "target": file_target(file)}
+
+
 def outbound_request_id():
     """Reuse the active HTTP request ID or allocate one for this outbound call."""
     return audit.request_context().request_id or str(uuid4())

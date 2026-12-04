@@ -17,6 +17,7 @@ from django.utils import timezone
 
 import pytest
 import requests
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework.test import APIClient
 
 from core import factories, models
@@ -108,8 +109,14 @@ def test_poll_claims_once_and_signed_urls_match_lease(settings):
     file = ready_file()
     job = start_audio_extraction(file.id)
     assert job.started_at is None
-    response = poll()
+    with capture_audit() as events:
+        response = poll()
+        assert poll().status_code == 204
     assert response.status_code == 200
+    [event] = find_events(events, "file.audio_job.claim")
+    assert event["lasuite"]["details"]["audio_job_id"] == str(job.pk)
+    assert event["entity"]["target"]["id"] == str(file.pk)
+    assert response.data["source_url"] not in str(event)
     assert set(response.data) == {
         "id",
         "job_kind",
@@ -117,7 +124,14 @@ def test_poll_claims_once_and_signed_urls_match_lease(settings):
         "source_url",
         "destination_url",
         "destination_headers",
+        "audit_context",
     }
+    assert response.data["audit_context"]["actor"] == {
+        "id": str(file.creator_id),
+        "sub": file.creator.sub,
+    }
+    assert response.data["audit_context"]["target"]["id"] == str(file.id)
+    assert set(response.data["audit_context"]) == {"actor", "target"}
     assert response.data["id"] == str(job.id)
     assert response.data["job_kind"] == "transcoding"
     for name in ("source_url", "destination_url"):
@@ -130,7 +144,6 @@ def test_poll_claims_once_and_signed_urls_match_lease(settings):
     assert job.expires_at - job.started_at == timedelta(
         seconds=settings.AUDIO_JOB_TIMEOUT_SECONDS
     )
-    assert poll().status_code == 204
     assert poll("validation").status_code == 204
 
 
@@ -177,12 +190,32 @@ def test_validation_schedules_transcription_once(
         assert file.duration_seconds == 999
         response = poll("validation")
         assert response.status_code == 200
-        assert set(response.data) == {"id", "job_kind", "expires_at", "source_url"}
+        assert set(response.data) == {
+            "id",
+            "job_kind",
+            "expires_at",
+            "source_url",
+            "audit_context",
+        }
+        assert response.data["audit_context"]["actor"]["id"] == str(file.creator_id)
+        assert response.data["audit_context"]["target"]["id"] == str(file.pk)
         assert transcoding.output_object.key in response.data["source_url"]
         validation = file.latest_audio_job
         assert not file.ai_jobs.exists()
-        with django_capture_on_commit_callbacks(execute=True):
+        with (
+            capture_audit() as events,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             assert complete(validation).status_code == 200
+        [completion] = find_events(events, "file.audio_job.complete")
+        assert completion["event"]["outcome"] == "success"
+        assert completion["entity"]["target"]["id"] == str(file.pk)
+        assert completion["lasuite"]["details"] == {
+            "audio_job_id": str(validation.pk),
+            "reported_status": "success",
+            "mode": "validation",
+        }
+        with django_capture_on_commit_callbacks(execute=True):
             assert complete(validation).status_code == 200
         transcribe.assert_called_once()
         capture.assert_called_once()
@@ -394,7 +427,11 @@ def test_stale_attempt_replaced_and_late_completion_rejected(settings, caplog):
     old = file.latest_audio_job
     expired = timezone.now() - timedelta(seconds=1)
     models.AudioJob.objects.filter(pk=old.pk).update(expires_at=expired)
-    assert complete(old, duration_seconds=12).status_code == 409
+    with capture_audit() as events:
+        assert complete(old, duration_seconds=12).status_code == 409
+    [completion] = find_events(events, "file.audio_job.complete")
+    assert completion["event"]["outcome"] == "failure"
+    assert completion["entity"]["target"]["id"] == str(file.pk)
     assert (
         f"Rejected transcoding completion for audio job {old.id} "
         "(reported_status=success): Attempt has expired."

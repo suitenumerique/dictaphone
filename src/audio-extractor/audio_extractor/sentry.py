@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 import sentry_sdk
+from sentry_sdk.integrations.logging import ignore_logger
 
 from audio_extractor.utils import _redact_url
 
@@ -43,6 +44,7 @@ def init_sentry(
     if settings.sentry_dsn is None:
         return
 
+    ignore_logger("audit")
     sentry_sdk.init(
         dsn=settings.sentry_dsn.get_secret_value(),
         environment=settings.environment,
