@@ -13,5 +13,6 @@ from configurations.wsgi import get_wsgi_application
 
 environ.setdefault("DJANGO_SETTINGS_MODULE", "dictaphone.settings")
 environ.setdefault("DJANGO_CONFIGURATION", "Development")
+environ.setdefault("AUDIT_LOG_SERVICE_NODE_ROLES", "web")
 
 application = get_wsgi_application()

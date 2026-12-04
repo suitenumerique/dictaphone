@@ -9,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.http import HttpResponseRedirect
 
+from lasuite.future.logging import audit
 from lasuite.oidc_login.views import (
     OIDCAuthenticationCallbackView,
     OIDCAuthenticationRequestView,
@@ -19,7 +20,9 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
+from rest_framework_simplejwt.views import TokenBlacklistView, TokenRefreshView
 
 from core.authentication.backends import OIDCRegistrationRestricted
 from core.authentication.schemas import (
@@ -137,9 +140,19 @@ class OIDCAuthenticationCallbackWithPkceView(OIDCAuthenticationCallbackView):
             # Use the configured frontend origin, including for mobile and silent
             # login; the session's next URL must not bypass the restricted page.
             frontend_url = self.get_settings("LOGIN_REDIRECT_URL_FAILURE", "/") or "/"
-            return HttpResponseRedirect(
+            response = HttpResponseRedirect(
                 urljoin(frontend_url, "/restricted?access_denied=1")
             )
+            audit.log(
+                "user.registration",
+                request=request,
+                actor=None,
+                auth_method="oidc",
+                outcome=audit.Outcome.DENIED,
+                reason=audit.Reason.PERMISSION_DENIED,
+                status_code=response.status_code,
+            )
+            return response
 
     def login_success(self):
         """Handles successful login callback."""
@@ -188,7 +201,9 @@ class OIDCAuthenticationCallbackWithPkceView(OIDCAuthenticationCallbackView):
         return super().login_failure()
 
 
-class PKCEOAuthTokenExchangeView(FailedRequestThrottleMixin, APIView):
+class PKCEOAuthTokenExchangeView(
+    FailedRequestThrottleMixin, audit.AuditViewMixin, APIView
+):
     """
     Handles PKCE OAuth token exchange requests.
 
@@ -211,7 +226,25 @@ class PKCEOAuthTokenExchangeView(FailedRequestThrottleMixin, APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
     throttle_classes = [PKCETokenExchangeThrottle]
-    # Audit logging for successful and failed token exchanges remains to be added.
+    audit_methods = {
+        "post": audit.Action(
+            "user.mobile_login",
+            category=audit.EventCategory.AUTHENTICATION,
+            types=(audit.EventType.START,),
+        )
+    }
+    # A browser session does not authenticate the caller of this endpoint.
+    audit_actor = None
+
+    def get_audit_fields(self, status_code, error=None):
+        """Use fixed diagnostics because request errors may contain credentials."""
+        fields = super().get_audit_fields(status_code, error)
+        fields["auth_method"] = "oidc"
+        if "failure_code" in fields:
+            # Credential rejections use HTTP 400 in the token exchange API.
+            fields["outcome"] = audit.Outcome.DENIED
+            fields["reason"] = audit.Reason.AUTHENTICATION_FAILED
+        return fields
 
     def post(self, request) -> Response:
         """Handles request for PKCE OAuth token exchange."""
@@ -226,6 +259,7 @@ class PKCEOAuthTokenExchangeView(FailedRequestThrottleMixin, APIView):
         cache_key = get_pkce_authorization_code_cache_key(request_data.code)
         code_data = cache.get(cache_key)
         if not code_data:
+            self.audit_details = {"failure_code": "invalid_or_expired_code"}
             return Response(
                 {"detail": "Invalid or expired authorization code."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -238,7 +272,7 @@ class PKCEOAuthTokenExchangeView(FailedRequestThrottleMixin, APIView):
 
         computed_challenge = generate_code_challenge(request_data.code_verifier, method)
         if not secrets.compare_digest(computed_challenge, expected_challenge):
-            logger.warning("Invalid code_verifier for PKCE token exchange")
+            self.audit_details = {"failure_code": "invalid_code_verifier"}
             return Response(
                 {"detail": "Invalid code_verifier."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -246,15 +280,69 @@ class PKCEOAuthTokenExchangeView(FailedRequestThrottleMixin, APIView):
 
         user = User.objects.filter(pk=code_data["user_id"], is_active=True).first()
         if not user:
+            self.audit_details = {"failure_code": "invalid_code_user"}
             return Response(
                 {"detail": "Invalid authorization code user."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         refresh = RefreshToken.for_user(user)
-        return Response(
+        response = Response(
             {
                 "refresh": str(refresh),
                 "access": str(refresh.access_token),
             }
         )
+        self.audit_actor = user
+        return response
+
+
+class AuditedTokenRefreshView(audit.AuditViewMixin, TokenRefreshView):
+    """Audit mobile refresh without serializing its tokens."""
+
+    audit_methods = {"post": "user.token.refresh"}
+    audit_actor = None
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        """Attach the account identified by the newly issued access token."""
+        if request.method == "POST" and response.status_code == status.HTTP_200_OK:
+            token = AccessToken(response.data["access"], verify=False)
+            self.audit_actor = User.objects.filter(
+                **{jwt_settings.USER_ID_FIELD: token[jwt_settings.USER_ID_CLAIM]}
+            ).first()
+        return super().finalize_response(request, response, *args, **kwargs)
+
+    def get_audit_fields(self, status_code, error=None):
+        """Treat rejected refresh credentials as denials."""
+        fields = super().get_audit_fields(status_code, error)
+        fields["auth_method"] = "jwt"
+        if (
+            status.HTTP_400_BAD_REQUEST
+            <= status_code
+            < status.HTTP_500_INTERNAL_SERVER_ERROR
+        ):
+            fields["outcome"] = audit.Outcome.DENIED
+        return fields
+
+
+class AuditedTokenBlacklistView(audit.AuditViewMixin, TokenBlacklistView):
+    """Audit the mobile token revocation endpoint without recording token values."""
+
+    audit_methods = {"post": "user.token.revoke"}
+    audit_actor = None
+
+    def get_audit_fields(self, status_code, error=None):
+        """Identify the token owner only when the revocation serializer accepted it."""
+        fields = super().get_audit_fields(status_code, error)
+        fields["auth_method"] = "jwt"
+        if status_code == status.HTTP_200_OK:
+            # The blacklist serializer has already verified the token and its claims.
+            token = RefreshToken(self.request.data["refresh"].strip(), verify=False)
+            fields["actor"] = (
+                User.objects.filter(
+                    **{jwt_settings.USER_ID_FIELD: token[jwt_settings.USER_ID_CLAIM]}
+                ).first()
+                if jwt_settings.USER_ID_CLAIM in token
+                else None
+            )
+        return fields

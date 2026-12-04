@@ -27,6 +27,7 @@ from configurations import Configuration, values
 from lasuite.configuration.values import SecretFileValue
 from sentry_sdk.integrations.celery import CeleryIntegration
 from sentry_sdk.integrations.django import DjangoIntegration
+from sentry_sdk.integrations.logging import ignore_logger
 
 from core.authentication.proxies import _trusted_networks
 from core.configuration import get_runtime_configuration
@@ -456,6 +457,7 @@ class Base(Configuration):
         "django.contrib.auth.middleware.AuthenticationMiddleware",
         "django.contrib.messages.middleware.MessageMiddleware",
         "dockerflow.django.middleware.DockerflowMiddleware",
+        "lasuite.future.logging.audit.request.AuditLogMiddleware",
         "axes.middleware.AxesMiddleware",
     ]
 
@@ -513,6 +515,7 @@ class Base(Configuration):
         # OIDC third party
         "mozilla_django_oidc",
         "lasuite.oidc_login",
+        "lasuite.future.logging.audit",
         "rest_framework_simplejwt.token_blacklist",
     ]
 
@@ -547,6 +550,9 @@ class Base(Configuration):
     }
 
     REST_FRAMEWORK = {
+        "NUM_PROXIES": values.PositiveIntegerValue(
+            0, environ_name="AUDIT_LOG_NUM_PROXIES", environ_prefix=None
+        ),
         "DEFAULT_AUTHENTICATION_CLASSES": (
             "rest_framework_simplejwt.authentication.JWTAuthentication",
             "core.authentication.backends.SessionAuthenticationWith401",
@@ -999,17 +1005,31 @@ class Base(Configuration):
     }
 
     # Logging
+    AUDIT_LOG_SERVICE_NAME = values.Value(
+        "dictaphone-backend", environ_name="AUDIT_LOG_SERVICE_NAME", environ_prefix=None
+    )
+    AUDIT_LOG_PERSONAL_DATA = values.BooleanValue(
+        False, environ_name="AUDIT_LOG_PERSONAL_DATA", environ_prefix=None
+    )
     # Log to stdout in every environment; Sentry is enabled separately by its DSN.
     LOGGING = {
         "version": 1,
         "disable_existing_loggers": False,
         "formatters": {
+            "audit_json": {
+                "()": "lasuite.future.logging.audit.formatter.AuditJsonFormatter",
+            },
             "simple": {
                 "format": "{asctime} {name} {levelname} {message}",
                 "style": "{",
             },
         },
         "handlers": {
+            "audit_console": {
+                "class": "logging.StreamHandler",
+                "formatter": "audit_json",
+                "stream": "ext://sys.stdout",
+            },
             "console": {
                 "class": "logging.StreamHandler",
                 "formatter": "simple",
@@ -1024,6 +1044,11 @@ class Base(Configuration):
             ),
         },
         "loggers": {
+            "audit": {
+                "handlers": ["audit_console"],
+                "level": "INFO",
+                "propagate": False,
+            },
             "core": {
                 "handlers": ["console"],
                 "level": values.Value(
@@ -1086,6 +1111,7 @@ class Base(Configuration):
 
         # The SENTRY_DSN setting should be available to activate sentry for an environment
         if cls.SENTRY_DSN is not None:
+            ignore_logger("audit")
             sentry_sdk.init(
                 include_local_variables=False,
                 max_request_body_size="never",

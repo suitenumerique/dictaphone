@@ -11,6 +11,7 @@ from django.urls import reverse
 import pytest
 from axes.models import AccessAttempt
 from freezegun import freeze_time
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core.factories import UserFactory
 
@@ -111,13 +112,27 @@ def test_admin_lockout_expires_without_extending_on_blocked_attempts(
 def test_successful_admin_login_resets_previous_failures(client, admin_user, settings):
     """Successful authentication resets the consecutive failure count."""
     settings.AXES_FAILURE_LIMIT = 2
-    assert login(client, admin_user, password="wrong").status_code == 200
-    assert AccessAttempt.objects.filter(username=admin_user.admin_email).exists()
-    response = login(client, admin_user)
+    with capture_audit() as events:
+        assert login(client, admin_user, password="wrong").status_code == 200
+        assert AccessAttempt.objects.filter(username=admin_user.admin_email).exists()
+        response = login(client, admin_user)
+
+    failed, signed_in = find_events(events, "user.login")
+    assert failed["lasuite"]["outcome"] == "denied"
+    assert failed["lasuite"]["auth"]["method"] == "password"
+    assert failed["event"]["reason"] == "authentication_failed"
+    assert signed_in["event"]["outcome"] == "success"
+    assert signed_in["lasuite"]["auth"]["method"] == "password"
+    assert signed_in["user"]["id"] == str(admin_user.pk)
     assert response.status_code == 302
     assert response.url == reverse("admin:index")
     assert not AccessAttempt.objects.filter(username=admin_user.admin_email).exists()
-    client.logout()
+    with capture_audit() as events:
+        client.post(reverse("admin:logout"))
+    [signed_out] = find_events(events, "user.logout")
+    assert signed_out["event"]["outcome"] == "success"
+    assert signed_out["lasuite"]["auth"]["method"] == "session"
+    assert signed_out["user"]["id"] == str(admin_user.pk)
     assert login(client, admin_user, password="wrong").status_code == 200
 
 
