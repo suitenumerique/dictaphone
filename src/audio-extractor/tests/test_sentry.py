@@ -30,6 +30,7 @@ def test_gateway_initializes_sentry_before_creating_app(monkeypatch):
     calls = Mock()
     monkeypatch.setattr(gateway_app, "init_sentry", calls.init_sentry)
     monkeypatch.setattr(gateway_app, "create_app", calls.create_app)
+    monkeypatch.setattr(gateway_app, "configure_audit_logging", calls.configure_audit)
     monkeypatch.setattr(gateway_app.web, "run_app", calls.run_app)
 
     gateway_app.main()
@@ -42,9 +43,13 @@ def test_gateway_initializes_sentry_before_creating_app(monkeypatch):
     assert [call[0] for call in calls.mock_calls] == [
         "init_sentry",
         "create_app",
+        "configure_audit",
         "run_app",
     ]
     calls.init_sentry.assert_called_once_with(config, application="s3-gateway")
+    calls.configure_audit.assert_called_once_with(
+        service_name="dictaphone-s3-gateway", node_role="gateway"
+    )
 
 
 @pytest.mark.parametrize("encoding", [str, quote, lambda url: url.replace("/", "\\/")])

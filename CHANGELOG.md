@@ -12,3 +12,4 @@ and this project adheres to
 
 - ✨(backend) add structured audit logs
 - ✨(backend/audio-extractor) audit audio job processing
+- ✨(audio-extractor) audit S3 gateway transfers

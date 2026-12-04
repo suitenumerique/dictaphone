@@ -1,6 +1,7 @@
 # Audit logs
 
-The Django backend (web and Celery) and the audio extractor worker emit structured JSON audit events to standard output. Filter by
+The Django backend (web and Celery), the audio extractor worker, and the S3
+gateway emit structured JSON audit events to standard output. Filter by
 `service.name` and `event.action` to find the operation you want to investigate.
 
 Web and mobile actions are audited at the backend when they make a request.
@@ -330,4 +331,30 @@ a `success` processing event.
 The worker allocates a separate request ID for each source download and result
 upload. A retried download keeps the same ID. The processing event records the
 download ID in `http.request.id` and the upload ID, when present, in
-`lasuite.details.upload_request_id`.
+`lasuite.details.upload_request_id`. When routed through the gateway, each
+transfer sends its ID in `X-Request-ID`.
+
+## S3 gateway
+
+The default `service.name` is `dictaphone-s3-gateway` and
+`service.node.roles` defaults to `["gateway"]`.
+
+| Action | When it is emitted | Success | Failure |
+| --- | --- | --- | --- |
+| `s3.proxy` | The gateway finishes handling a request to `/proxy`. This includes rejected requests. Health probes emit no audit event. | `success` when the status is below `400` and `transfer_reason` is `complete`, with elapsed transfer time. | `failure` for an HTTP status of `400` or above or a transfer reason other than `complete`, with elapsed transfer time. Examples include a blocked target, a concurrency limit, an upstream error, a cancelled request, or an interrupted stream. |
+
+Use `lasuite.details.transfer_reason` to distinguish failures such as
+`target_not_allowed`, `upstream_error`, and `transfer_failed`. A stream that
+breaks after headers were sent can have outcome `failure` with HTTP `200`.
+The event records the method (`GET`, `PUT`, or `OTHER`), gateway HTTP status,
+duration in milliseconds, upstream authority when known, and error type when
+available. It records `/proxy` as the path. After target validation, it includes
+`lasuite.details.target_url` with the target scheme, authority, and path; the
+query string is always omitted. The field is absent when the target is missing,
+malformed, or rejected by the allowlist. `lasuite.details.bytes_transferred`
+counts payload bytes streamed through the gateway: upload bytes read from the
+request or download bytes written to the response. It includes partial
+transfers; requests rejected before streaming report zero.
+The gateway records the worker's `X-Request-ID` in `http.request.id` and
+generates a UUID for requests with a missing, repeated, or invalid ID. The
+correlation header stays between the worker and gateway.
