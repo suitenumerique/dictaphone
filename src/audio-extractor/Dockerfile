@@ -24,6 +24,8 @@ RUN apk add --no-cache \
 # ---- Back-end builder image ----
 FROM base AS builder
 
+RUN apk add --no-cache git
+
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /uvx /bin/
 

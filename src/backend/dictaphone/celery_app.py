@@ -45,6 +45,12 @@ def get_release():
 
 
 @signals.celeryd_init.connect
+def set_worker_audit_role(**_kwargs):
+    """Set the role only during worker boot, since producers also import this app."""
+    environ.setdefault("AUDIT_LOG_SERVICE_NODE_ROLES", "worker")
+
+
+@signals.celeryd_init.connect
 def init_sentry(**_kwargs):
     """
     Initialize Sentry SDK on Celery startup; when celery workers are booted

@@ -3,6 +3,7 @@ Tests for files API endpoint in dictaphone's core app: delete
 """
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework.test import APIClient
 
 from core import factories, models
@@ -34,9 +35,13 @@ def test_api_files_delete_authenticated_owner():
 
     file = factories.FileFactory(creator=user)
 
-    response = client.delete(
-        f"/api/v1.0/files/{file.id}/",
-    )
+    with capture_audit() as events:
+        response = client.delete(
+            f"/api/v1.0/files/{file.id}/",
+        )
+    [event] = find_events(events, "file.soft_delete")
+    assert event["event"]["outcome"] == "success"
+    assert event["entity"]["target"]["id"] == str(file.pk)
 
     assert response.status_code == 204
 

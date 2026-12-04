@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from audio_extractor import supervisor
-from audio_extractor.api_models import TranscodingJob
+from audio_extractor.api_models import AudioAuditContext, TranscodingJob, ValidationJob
 from audio_extractor.http_client import close_session, configure_session, get_session
 from audio_extractor.settings import Settings
 
@@ -54,6 +54,20 @@ def task():
         expires_at=datetime.now(UTC) + timedelta(seconds=300),
         source_url="https://storage.test/signed-get?signature=unchanged",
         destination_url="https://storage.test/signed-put?signature=unchanged",
+    )
+
+
+@pytest.fixture
+def validation_task(task):
+    return ValidationJob(
+        job_kind="validation",
+        id=task.id,
+        expires_at=task.expires_at,
+        source_url=task.source_url,
+        audit_context=AudioAuditContext(
+            actor={"id": "creator-123"},
+            target={"id": "file-123", "sub_type": "file"},
+        ),
     )
 
 

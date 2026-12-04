@@ -17,6 +17,7 @@ from django.utils import timezone
 
 import pytest
 import requests
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework.test import APIClient
 
 from core import factories, models
@@ -108,8 +109,14 @@ def test_poll_claims_once_and_signed_urls_match_lease(settings):
     file = ready_file()
     job = start_audio_extraction(file.id)
     assert job.started_at is None
-    response = poll()
+    with capture_audit() as events:
+        response = poll()
+        assert poll().status_code == 204
     assert response.status_code == 200
+    [event] = find_events(events, "file.audio_job.claim")
+    assert event["lasuite"]["details"]["audio_job_id"] == str(job.pk)
+    assert event["entity"]["target"]["id"] == str(file.pk)
+    assert response.data["source_url"] not in str(event)
     assert set(response.data) == {
         "id",
         "job_kind",
@@ -117,7 +124,14 @@ def test_poll_claims_once_and_signed_urls_match_lease(settings):
         "source_url",
         "destination_url",
         "destination_headers",
+        "audit_context",
     }
+    assert response.data["audit_context"]["actor"] == {
+        "id": str(file.creator_id),
+        "sub": file.creator.sub,
+    }
+    assert response.data["audit_context"]["target"]["id"] == str(file.id)
+    assert set(response.data["audit_context"]) == {"actor", "target"}
     assert response.data["id"] == str(job.id)
     assert response.data["job_kind"] == "transcoding"
     for name in ("source_url", "destination_url"):
@@ -130,7 +144,6 @@ def test_poll_claims_once_and_signed_urls_match_lease(settings):
     assert job.expires_at - job.started_at == timedelta(
         seconds=settings.AUDIO_JOB_TIMEOUT_SECONDS
     )
-    assert poll().status_code == 204
     assert poll("validation").status_code == 204
 
 
@@ -177,12 +190,32 @@ def test_validation_schedules_transcription_once(
         assert file.duration_seconds == 999
         response = poll("validation")
         assert response.status_code == 200
-        assert set(response.data) == {"id", "job_kind", "expires_at", "source_url"}
+        assert set(response.data) == {
+            "id",
+            "job_kind",
+            "expires_at",
+            "source_url",
+            "audit_context",
+        }
+        assert response.data["audit_context"]["actor"]["id"] == str(file.creator_id)
+        assert response.data["audit_context"]["target"]["id"] == str(file.pk)
         assert transcoding.output_object.key in response.data["source_url"]
         validation = file.latest_audio_job
         assert not file.ai_jobs.exists()
-        with django_capture_on_commit_callbacks(execute=True):
+        with (
+            capture_audit() as events,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             assert complete(validation).status_code == 200
+        [completion] = find_events(events, "file.audio_job.complete")
+        assert completion["event"]["outcome"] == "success"
+        assert completion["entity"]["target"]["id"] == str(file.pk)
+        assert completion["lasuite"]["details"] == {
+            "audio_job_id": str(validation.pk),
+            "reported_status": "success",
+            "mode": "validation",
+        }
+        with django_capture_on_commit_callbacks(execute=True):
             assert complete(validation).status_code == 200
         transcribe.assert_called_once()
         capture.assert_called_once()
@@ -394,7 +427,11 @@ def test_stale_attempt_replaced_and_late_completion_rejected(settings, caplog):
     old = file.latest_audio_job
     expired = timezone.now() - timedelta(seconds=1)
     models.AudioJob.objects.filter(pk=old.pk).update(expires_at=expired)
-    assert complete(old, duration_seconds=12).status_code == 409
+    with capture_audit() as events:
+        assert complete(old, duration_seconds=12).status_code == 409
+    [completion] = find_events(events, "file.audio_job.complete")
+    assert completion["event"]["outcome"] == "failure"
+    assert completion["entity"]["target"]["id"] == str(file.pk)
     assert (
         f"Rejected transcoding completion for audio job {old.id} "
         "(reported_status=success): Attempt has expired."
@@ -723,7 +760,27 @@ def test_cleanup_commands_delete_all_attempt_outputs_and_temporary_key(command):
     if command == "purge_deleted_files":
         file.soft_delete()
         file.hard_delete()
-    call_command(command)
+    object_ids = {str(pk) for pk in file.storage_objects.values_list("pk", flat=True)}
+    with capture_audit() as events:
+        call_command(command)
+    [run] = find_events(events, "management.command")
+    assert run["event"]["outcome"] == "success"
+    assert run["lasuite"]["details"]["command"] == command
+    run_id = run["lasuite"]["details"]["run_id"]
+    deletions = find_events(events, "storage.object.delete")
+    assert len(deletions) == len(object_ids)
+    assert {
+        event["lasuite"]["details"]["object_id"] for event in deletions
+    } == object_ids
+    for event in deletions:
+        assert event["entity"]["target"]["id"] == str(file.pk)
+        assert event["lasuite"]["details"]["command"] == command
+        assert event["lasuite"]["details"]["run_id"] == run_id
+    if command == "clean_pending_files":
+        [cleanup] = find_events(events, "file.pending.cleanup")
+        assert cleanup["event"]["outcome"] == "success"
+        assert cleanup["entity"]["target"]["id"] == str(file.pk)
+        assert cleanup["lasuite"]["details"]["run_id"] == run_id
     assert all(not storage.exists(key) for key in keys)
     if command == "delete_original_files_data":
         file.refresh_from_db()
@@ -732,6 +789,8 @@ def test_cleanup_commands_delete_all_attempt_outputs_and_temporary_key(command):
             == models.FileLifecycleStateChoices.ORIGINAL_DATA_DELETED
         )
     else:
+        [purge] = find_events(events, "file.purge")
+        assert purge["lasuite"]["details"]["run_id"] == run_id
         assert not models.File.objects.filter(pk=file.pk).exists()
 
 
@@ -749,17 +808,29 @@ def test_cleanup_preserves_keys_until_signed_upload_expires(
     if task is process_file_deletion:
         file.soft_delete()
         file.hard_delete()
+    audit_context = {"command": "retention-test", "run_id": "test-run"}
     with patch.object(task, "apply_async") as reschedule:
         with django_capture_on_commit_callbacks(execute=True):
-            task(file.id)
+            task(file.id, audit_context=audit_context)
         reschedule.assert_called_once()
+        assert reschedule.call_args.kwargs["kwargs"] == {"audit_context": audit_context}
     assert models.File.objects.filter(pk=file.pk).exists()
     storage = get_storage_for_object(file.original_object)
     storage.save(job.output_object.key, BytesIO(b"late upload"))
     models.AudioJob.objects.filter(pk=job.pk).update(
         expires_at=timezone.now() - timedelta(seconds=1)
     )
-    task(file.id)
+    with capture_audit() as events:
+        task(
+            *reschedule.call_args.kwargs["args"],
+            **reschedule.call_args.kwargs["kwargs"],
+        )
+    deletions = find_events(events, "storage.object.delete")
+    assert deletions
+    assert all(
+        event["lasuite"]["details"]["run_id"] == audit_context["run_id"]
+        for event in deletions
+    )
     assert not storage.exists(job.output_object.key)
 
 

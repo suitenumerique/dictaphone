@@ -7,6 +7,7 @@ import base64
 import hashlib
 from logging import getLogger
 from os.path import splitext
+from time import perf_counter_ns
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -14,6 +15,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from botocore.exceptions import BotoCoreError, ClientError
+from lasuite.future.logging import audit
 from storages.backends.s3 import S3Storage
 
 from core.configuration import get_profile_for_email
@@ -253,8 +255,9 @@ def store_result(obj, content, content_type):
     publish_object(obj, content=content)
 
 
-def delete_object(obj, *, respect_retention=False):
-    """Complete cleanup once the storage key is gone."""
+def delete_object(obj, *, respect_retention=False, audit_context=None):
+    """Delete a tracked storage object and attribute its outcome to an optional run."""
+    started_at = perf_counter_ns()
     from core.storage_migration import (  # noqa: PLC0415 # pylint: disable=import-outside-toplevel
         CLEANUP_SOURCE,
         cleanup_due,
@@ -274,11 +277,22 @@ def delete_object(obj, *, respect_retention=False):
             obj.state != obj.State.DELETING or not cleanup_due(obj)
         ):
             return False
+        object_id = str(obj.pk)
         try:
-            get_storage_for_object(obj).delete(obj.key)
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") not in ABSENT_CODES:
-                raise
+            try:
+                get_storage_for_object(obj).delete(obj.key)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") not in ABSENT_CODES:
+                    raise
+        except (BotoCoreError, ClientError, ImproperlyConfigured, OSError) as exc:
+            _audit_object_deletion(
+                obj,
+                object_id,
+                audit_context=audit_context,
+                error_type=type(exc).__name__,
+                duration=perf_counter_ns() - started_at,
+            )
+            raise
         if obj.checksum_source == CLEANUP_SOURCE:
             obj.delete()
         else:
@@ -286,7 +300,33 @@ def delete_object(obj, *, respect_retention=False):
             ObjectStorageObject.objects.filter(pk=obj.pk).update(
                 state=ObjectStorageObject.State.DELETED, deleted_at=now, updated_at=now
             )
+        transaction.on_commit(
+            lambda: _audit_object_deletion(
+                obj,
+                object_id,
+                audit_context=audit_context,
+                duration=perf_counter_ns() - started_at,
+            ),
+            robust=True,
+        )
     return True
+
+
+def _audit_object_deletion(
+    obj, object_id, *, audit_context, error_type=None, duration=None
+):
+    """Correlate cleanup with the file without exposing bucket names or keys."""
+    audit.log(
+        "storage.object.delete",
+        request=audit.RequestContext(),
+        target={"id": str(obj.file_identifier), "sub_type": "file"},
+        object_id=object_id,
+        object_kind=obj.kind,
+        outcome=audit.Outcome.FAILURE if error_type else audit.Outcome.SUCCESS,
+        error_type=error_type,
+        duration=duration,
+        **(audit_context or {}),
+    )
 
 
 @transaction.atomic
@@ -321,7 +361,7 @@ def queue_object_deletion(obj, *, cleanup_now=True):
 
 
 @transaction.atomic
-def delete_expired_upload(obj, cutoff):
+def delete_expired_upload(obj, cutoff, *, audit_context=None):
     """Delete a temporary upload after serializing with upload finalization."""
     file = File.objects.select_for_update(no_key=True).filter(pk=obj.file_id).first()
     if file is None:
@@ -339,12 +379,13 @@ def delete_expired_upload(obj, cutoff):
     )
     if obj is None:
         return False
-    return delete_object(obj)
+    return delete_object(obj, audit_context=audit_context)
 
 
 @transaction.atomic
-def finalize_file_deletion(file_id):
-    """Remove a hard-deleted file once storage cleanup has completed."""
+def finalize_file_deletion(file_id, *, audit_context=None):
+    """Remove a hard-deleted file and audit its purge after storage cleanup."""
+    started_at = perf_counter_ns()
     file = (
         File.objects.select_for_update(no_key=True)
         .filter(pk=file_id, hard_deleted_at__isnull=False)
@@ -356,11 +397,22 @@ def finalize_file_deletion(file_id):
             state=ObjectStorageObject.State.DELETED
         ).exists()
     ):
+        target = {"id": str(file.pk), "sub_type": "file"}
         file.delete()
+        transaction.on_commit(
+            lambda: audit.log(
+                "file.purge",
+                request=audit.RequestContext(),
+                target=target,
+                duration=perf_counter_ns() - started_at,
+                **(audit_context or {}),
+            ),
+            robust=True,
+        )
 
 
 @transaction.atomic
-def delete_file_objects(file, *, original_only=False):
+def delete_file_objects(file, *, original_only=False, audit_context=None):
     """Commit cleanup intent for current and historical locations before deletion."""
     objects = ObjectStorageObject.objects.filter(file_id=file.pk).exclude(
         state=ObjectStorageObject.State.DELETED
@@ -389,8 +441,8 @@ def delete_file_objects(file, *, original_only=False):
             objects.filter(checksum_source="migration"),
         ):
             for obj in locations.order_by("pk").iterator():
-                delete_object(obj)
+                delete_object(obj, audit_context=audit_context)
         if not original_only:
-            finalize_file_deletion(file.pk)
+            finalize_file_deletion(file.pk, audit_context=audit_context)
 
     transaction.on_commit(delete_objects)

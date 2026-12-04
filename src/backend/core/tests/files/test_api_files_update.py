@@ -3,6 +3,7 @@ Tests for files API endpoint in dictaphone's core app: update
 """
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework.test import APIClient
 
 from core import factories
@@ -52,11 +53,20 @@ def test_api_files_update_description_and_title():
         creator=user,
     )
 
-    response = client.patch(
-        f"/api/v1.0/files/{file.id!s}/",
-        {"description": "New description", "type": "ignored", "title": "New title"},
-        format="json",
-    )
+    with capture_audit() as events:
+        response = client.patch(
+            f"/api/v1.0/files/{file.id!s}/",
+            {"description": "New description", "type": "ignored", "title": "New title"},
+            format="json",
+        )
+    [event] = find_events(events, "file.rename")
+    assert event["event"]["outcome"] == "success"
+    assert event["entity"]["target"]["id"] == str(file.pk)
+    assert event["lasuite"]["details"]["filename"] == {
+        "from": "Old title",
+        "to": "New title",
+    }
+
     assert response.status_code == 200
     result = response.json()
     assert result["type"] == "audio_recording"

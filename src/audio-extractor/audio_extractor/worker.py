@@ -6,6 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
+from uuid import uuid4
 
 import requests
 
@@ -17,6 +18,7 @@ from audio_extractor.api_models import (
 )
 from audio_extractor.audio_transcode import _convert
 from audio_extractor.audio_validate import _validate_opus
+from audio_extractor.auditing import log_audio_job
 from audio_extractor.http_client import get_session
 from audio_extractor.settings import Settings
 from audio_extractor.supervisor import supervise
@@ -109,10 +111,11 @@ def _post_completion(
 ) -> None:
     """Send a validated completion payload to its mode-specific endpoint."""
     url = urljoin(config.api_url + "/", endpoint)
+    headers = _authorization_headers(config)
     response = get_session().post(
         url,
         json=payload.model_dump(exclude_none=True),
-        headers=_authorization_headers(config),
+        headers=headers,
         timeout=config.request_timeout,
     )
     if response.status_code == 410:
@@ -148,6 +151,7 @@ def _prepare_job_directory(config: Settings) -> tempfile.TemporaryDirectory[str]
 
 def process_transcoding_job(config: Settings, job: TranscodingJob) -> None:
     """Download, transcode, upload, and complete one transcoding job."""
+    started_at_ns = time.perf_counter_ns()
     LOGGER.info(
         "Transcoding job %s started; source_url=%s destination_url=%s",
         job.id,
@@ -155,10 +159,14 @@ def process_transcoding_job(config: Settings, job: TranscodingJob) -> None:
         _redact_url(job.destination_url),
     )
     metadata: dict[str, float | int] = {}
+    stage = "download"
+    failure = None
+    download_request_id = upload_request_id = None
     try:
         with _prepare_job_directory(config) as directory:
             source = Path(directory) / "source.media"
             output = Path(directory) / "audio.ogg"
+            download_request_id = str(uuid4())
             _measure_step(
                 metadata,
                 "download",
@@ -167,6 +175,7 @@ def process_transcoding_job(config: Settings, job: TranscodingJob) -> None:
                     source,
                     config.request_timeout,
                     config.max_input_bytes,
+                    request_id=download_request_id,
                 ),
                 mode="Transcoding",
                 job_id=job.id,
@@ -177,6 +186,7 @@ def process_transcoding_job(config: Settings, job: TranscodingJob) -> None:
                 job.id,
                 metadata["download_file_size_bytes"],
             )
+            stage = "convert"
             duration = _measure_step(
                 metadata,
                 "convert",
@@ -197,6 +207,8 @@ def process_transcoding_job(config: Settings, job: TranscodingJob) -> None:
                 metadata["result_file_size_bytes"],
                 duration,
             )
+            stage = "upload"
+            upload_request_id = str(uuid4())
             _measure_step(
                 metadata,
                 "upload",
@@ -205,6 +217,7 @@ def process_transcoding_job(config: Settings, job: TranscodingJob) -> None:
                     output,
                     config.request_timeout,
                     destination_headers=job.destination_headers,
+                    request_id=upload_request_id,
                 ),
                 mode="Transcoding",
                 job_id=job.id,
@@ -216,6 +229,7 @@ def process_transcoding_job(config: Settings, job: TranscodingJob) -> None:
             metadata=metadata,
         )
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        failure = exc
         _log_job_failure(
             "Transcoding",
             job.id,
@@ -229,21 +243,34 @@ def process_transcoding_job(config: Settings, job: TranscodingJob) -> None:
             error=str(exc).strip()[:1000] or type(exc).__name__,
             metadata=metadata,
         )
+    log_audio_job(
+        job,
+        failure=failure,
+        stage=stage if failure is not None else None,
+        download_request_id=download_request_id,
+        upload_request_id=upload_request_id,
+        duration=time.perf_counter_ns() - started_at_ns,
+    )
     LOGGER.info("Transcoding job %s finished with status %s", job.id, payload.status)
     _post_completion(config, "audio-jobs/transcoding/complete", payload)
 
 
 def process_validation_job(config: Settings, job: ValidationJob) -> None:
     """Download, validate, and complete one validation job."""
+    started_at_ns = time.perf_counter_ns()
     LOGGER.info(
         "Validation job %s started; source_url=%s",
         job.id,
         _redact_url(job.source_url),
     )
     metadata: dict[str, float | int] = {}
+    stage = "download"
+    failure = None
+    download_request_id = None
     try:
         with _prepare_job_directory(config) as directory:
             source = Path(directory) / "source.media"
+            download_request_id = str(uuid4())
             _measure_step(
                 metadata,
                 "download",
@@ -252,6 +279,7 @@ def process_validation_job(config: Settings, job: ValidationJob) -> None:
                     source,
                     config.request_timeout,
                     config.max_input_bytes,
+                    request_id=download_request_id,
                 ),
                 mode="Validation",
                 job_id=job.id,
@@ -262,6 +290,7 @@ def process_validation_job(config: Settings, job: ValidationJob) -> None:
                 job.id,
                 metadata["download_file_size_bytes"],
             )
+            stage = "validate"
             _measure_step(
                 metadata,
                 "validate",
@@ -271,6 +300,7 @@ def process_validation_job(config: Settings, job: ValidationJob) -> None:
             )
         payload = ValidationCompletion(id=job.id, status="success", metadata=metadata)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        failure = exc
         _log_job_failure("Validation", job.id, job.source_url, exc)
         payload = ValidationCompletion(
             id=job.id,
@@ -278,6 +308,13 @@ def process_validation_job(config: Settings, job: ValidationJob) -> None:
             error=str(exc).strip()[:1000] or type(exc).__name__,
             metadata=metadata,
         )
+    log_audio_job(
+        job,
+        failure=failure,
+        stage=stage if failure is not None else None,
+        download_request_id=download_request_id,
+        duration=time.perf_counter_ns() - started_at_ns,
+    )
     LOGGER.info("Validation job %s finished with status %s", job.id, payload.status)
     _post_completion(config, "audio-jobs/validation/complete", payload)
 

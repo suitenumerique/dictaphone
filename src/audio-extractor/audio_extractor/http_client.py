@@ -43,11 +43,13 @@ def close_session() -> None:
 
 
 def storage_target(
-    url: str, headers: dict[str, str] | None = None
+    url: str, headers: dict[str, str] | None = None, *, request_id: str | None = None
 ) -> tuple[str, dict[str, str]]:
-    """Route storage transfers only; preserve the original signed URL in a header."""
+    """Route storage transfers and send correlation metadata to the gateway."""
     gateway = _state.get("gateway_url")
     headers = dict(headers or {})
     if gateway:
         headers["X-Target-URL"] = url
+        if request_id is not None:
+            headers["X-Request-ID"] = request_id
     return gateway or url, headers

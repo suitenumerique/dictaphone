@@ -13,6 +13,8 @@ RUN apk update && \
 # ---- Back-end builder image ----
 FROM base AS back-builder
 
+RUN apk add --no-cache git
+
 
 ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
@@ -106,8 +108,8 @@ FROM core AS backend-development
 # Switch back to the root user to install development dependencies
 USER root:root
 
-# Install psql
-RUN apk add postgresql-client
+# Install psql and Git for locked development dependencies
+RUN apk add postgresql-client git
 
 # Install development dependencies
 RUN --mount=from=ghcr.io/astral-sh/uv:0.10.9,source=/uv,target=/bin/uv \

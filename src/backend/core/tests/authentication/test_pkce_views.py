@@ -10,6 +10,7 @@ from django.test import RequestFactory
 from django.urls import reverse
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from mozilla_django_oidc.utils import generate_code_challenge
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -313,53 +314,80 @@ def test_oauth_token_exchange_success_and_single_use():
     )
 
     client = APIClient()
-    response = client.post(
-        "/api/v1.0/oauth/token/",
-        {"code": code, "code_verifier": verifier},
-        format="json",
-    )
+    with capture_audit() as audit_events:
+        response = client.post(
+            "/api/v1.0/oauth/token/",
+            {"code": code, "code_verifier": verifier},
+            format="json",
+        )
+        second_try = client.post(
+            "/api/v1.0/oauth/token/",
+            {"code": code, "code_verifier": verifier},
+            format="json",
+        )
 
     assert response.status_code == status.HTTP_200_OK
     assert set(response.json()) == {"refresh", "access"}
-
-    second_try = client.post(
-        "/api/v1.0/oauth/token/",
-        {"code": code, "code_verifier": verifier},
-        format="json",
-    )
     assert second_try.status_code == status.HTTP_400_BAD_REQUEST
     assert second_try.json() == {"detail": "Invalid or expired authorization code."}
 
+    success, denied = find_events(audit_events, "user.mobile_login")
+    assert success["user"]["id"] == str(user.pk)
+    assert success["event"]["category"] == ["authentication"]
+    assert success["event"]["outcome"] == "success"
+    assert success["http"]["response"]["status_code"] == 200
+    assert "user" not in denied
+    assert denied["lasuite"]["outcome"] == "denied"
+    assert denied["event"]["reason"] == "authentication_failed"
+    assert denied["lasuite"]["details"]["failure_code"] == "invalid_or_expired_code"
+    assert denied["http"]["response"]["status_code"] == 400
+    for secret in (code, verifier, *response.json().values()):
+        assert secret not in str(audit_events)
 
-def test_oauth_token_exchange_invalid_code_verifier_consumes_code():
-    """Should reject invalid verifier and consume the auth code."""
-    user = UserFactory()
+
+@pytest.mark.parametrize(
+    ("is_active", "verifier", "failure_code", "detail"),
+    [
+        (True, "b" * 43, "invalid_code_verifier", "Invalid code_verifier."),
+        (False, "a" * 43, "invalid_code_user", "Invalid authorization code user."),
+    ],
+)
+def test_oauth_token_exchange_rejects_bad_verifier_or_inactive_user(
+    is_active, verifier, failure_code, detail
+):
+    """Consume the code and audit credential rejections without an account."""
+    user = UserFactory(is_active=is_active)
     code = "my-auth-code-at-least-43-characters-like-really-2"
     cache.set(
         get_pkce_authorization_code_cache_key(code),
         {
             "user_id": user.pk,
-            "code_challenge": generate_code_challenge(
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "S256"
-            ),
+            "code_challenge": generate_code_challenge("a" * 43, "S256"),
             "code_challenge_method": "S256",
         },
         timeout=120,
     )
 
     client = APIClient()
-    response = client.post(
-        "/api/v1.0/oauth/token/",
-        {
-            "code": code,
-            "code_verifier": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        },
-        format="json",
-    )
+    if is_active:
+        client.force_login(user)
+    with capture_audit() as audit_events:
+        response = client.post(
+            "/api/v1.0/oauth/token/",
+            {"code": code, "code_verifier": verifier},
+            format="json",
+        )
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
-    assert response.json() == {"detail": "Invalid code_verifier."}
+    assert response.json() == {"detail": detail}
     assert cache.get(get_pkce_authorization_code_cache_key(code)) is None
+    [event] = find_events(audit_events, "user.mobile_login")
+    assert "user" not in event
+    assert event["lasuite"]["outcome"] == "denied"
+    assert event["event"]["reason"] == "authentication_failed"
+    assert event["lasuite"]["details"]["failure_code"] == failure_code
+    assert code not in str(event)
+    assert verifier not in str(event)
 
 
 @pytest.mark.parametrize(
@@ -380,28 +408,68 @@ def test_oauth_token_exchange_rejects_out_of_bounds_lengths(field_name, length):
     payload[field_name] = "c" * length
 
     client = APIClient()
-    response = client.post("/api/v1.0/oauth/token/", payload, format="json")
+    with capture_audit() as audit_events:
+        response = client.post("/api/v1.0/oauth/token/", payload, format="json")
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     data = response.json()
     assert data["detail"] == "Invalid pkce request parameters."
     assert any(error["loc"] == [field_name] for error in data["errors"])
+    [event] = find_events(audit_events, "user.mobile_login")
+    assert event["event"]["reason"] == "validation_error"
+    assert payload[field_name] not in str(event)
 
 
-def test_oauth_token_refresh_endpoint_returns_access_token():
-    """Should issue a new access token from a valid refresh token."""
+@pytest.mark.parametrize("include_personal_data", [None, True])
+def test_oauth_token_refresh_endpoint_returns_access_token(
+    settings, include_personal_data
+):
+    """Issue an access token and include email and name in audit logs on opt-in."""
+    if include_personal_data:
+        settings.AUDIT_LOG_PERSONAL_DATA = True
     user = UserFactory()
     refresh = RefreshToken.for_user(user)
 
     client = APIClient()
-    response = client.post(
-        "/api/v1.0/oauth/token/refresh/",
-        {"refresh": str(refresh)},
-        format="json",
-    )
+    with capture_audit() as audit_events:
+        response = client.post(
+            "/api/v1.0/oauth/token/refresh/",
+            {"refresh": str(refresh)},
+            format="json",
+        )
+        assert client.options("/api/v1.0/oauth/token/refresh/").status_code == 200
 
     assert response.status_code == status.HTTP_200_OK
     assert "access" in response.json()
+    [event] = find_events(audit_events, "user.token.refresh")
+    assert event["user"]["id"] == str(user.id)
+    if include_personal_data:
+        assert event["user"]["email"] == user.email
+        assert event["user"]["full_name"] == user.full_name
+    else:
+        assert "email" not in event["user"]
+        assert "full_name" not in event["user"]
+    assert str(refresh) not in str(event)
+    assert response.json()["access"] not in str(event)
+
+
+def test_oauth_token_revocation_audits_without_logging_the_token():
+    """Identify the account on successful revocation and keep rejections anonymous."""
+    user = UserFactory()
+    token = str(RefreshToken.for_user(user))
+    client = APIClient()
+    url = reverse("token_revoke")
+    with capture_audit() as events:
+        success = client.post(url, {"refresh": f" {token} "}, format="json")
+        denied = client.post(url, {"refresh": token}, format="json")
+
+    assert success.status_code == 200
+    assert denied.status_code == 401
+    success_event, denied_event = find_events(events, "user.token.revoke")
+    assert success_event["user"]["id"] == str(user.pk)
+    assert denied_event["lasuite"]["outcome"] == "denied"
+    assert "user" not in denied_event
+    assert token not in str(events)
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -420,8 +488,6 @@ def test_signup_restriction_callback(settings, monkeypatch, existing, flow, role
         "roles": roles,
         "siret": "12345678901234",
     }
-    restriction_log = mock.Mock()
-    monkeypatch.setattr("core.authentication.backends.logger.info", restriction_log)
     monkeypatch.setattr(OIDCAuthenticationBackend, "get_userinfo", lambda *args: claims)
 
     def authenticate(backend, request, **kwargs):
@@ -446,28 +512,28 @@ def test_signup_restriction_callback(settings, monkeypatch, existing, flow, role
             "state": "mobile-state",
         }
     session.save()
-    response = client.get(
-        reverse("oidc_authentication_callback"),
-        {
-            "code": "provider-code",
-            "state": "login-state",
-        },
-    )
+    with capture_audit() as events:
+        response = client.get(
+            reverse("oidc_authentication_callback"),
+            {
+                "code": "provider-code",
+                "state": "login-state",
+            },
+        )
     assert response.status_code == 302
     assert User.objects.count() == int(existing)
+    registration_events = find_events(events, "user.registration")
     if not existing:
-        restriction_log.assert_called_once_with(
-            "OIDC registration restricted: sub=%s, siret=%s, email=%s, roles=%s",
-            "login-user",
-            "12345678901234",
-            "login@example.com",
-            roles,
-        )
+        [event] = registration_events
+        assert event["lasuite"]["outcome"] == "denied"
+        assert event["event"]["reason"] == "permission_denied"
+        for value in (claims["sub"], claims["email"], claims["siret"], "provider-code"):
+            assert value not in str(event)
         assert response.url == "https://app.example/restricted?access_denied=1"
         assert "_auth_user_id" not in client.session
         assert not OutstandingToken.objects.exists()
         return
-    restriction_log.assert_not_called()
+    assert not registration_events
     assert client.session["_auth_user_id"] == str(user.pk)
     if flow == "mobile":
         assert urlsplit(response.url).scheme == "dictaphone"

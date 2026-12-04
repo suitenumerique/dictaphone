@@ -307,24 +307,33 @@ def test_gateway_routes_storage_only_and_preserves_signed_headers(
     source = tmp_path / "audio.ogg"
     source.write_bytes(b"ogg data")
     url = "https://storage.test/files/a?X-Amz-Signature=a%2Bb"
+    request_id = "de305d54-75b4-431b-adb2-eb6b9e546014"
     response = Mock()
     with patch.object(session, "put", return_value=response) as put:
         _upload(
-            url, source, 19, {"Content-Type": "audio/ogg", "x-amz-meta-test": "signed"}
+            url,
+            source,
+            19,
+            {"Content-Type": "audio/ogg", "x-amz-meta-test": "signed"},
+            request_id=request_id,
         )
     assert put.call_args.args == ("http://s3-gateway:8080/proxy",)
     assert put.call_args.kwargs["headers"] == {
         "Content-Type": "audio/ogg",
         "x-amz-meta-test": "signed",
         "X-Target-URL": url,
+        "X-Request-ID": request_id,
         "Content-Length": "8",
     }
     response = MagicMock()
     response.__enter__.return_value = response
     response.iter_content.return_value = [b"audio"]
     with patch.object(session, "get", return_value=response) as get:
-        _download(url, tmp_path / "download", 19, 100)
+        _download(url, tmp_path / "download", 19, 100, request_id=request_id)
     assert get.call_args.args == ("http://s3-gateway:8080/proxy",)
-    assert get.call_args.kwargs["headers"] == {"X-Target-URL": url}
+    assert get.call_args.kwargs["headers"] == {
+        "X-Target-URL": url,
+        "X-Request-ID": request_id,
+    }
     assert get.call_args.kwargs["allow_redirects"] is False
     assert session.headers["User-Agent"].startswith("dictaphone-audio-extractor")

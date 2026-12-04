@@ -9,6 +9,7 @@ from django.utils import timezone
 
 import pytest
 from freezegun import freeze_time
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core import factories, models
 
@@ -40,17 +41,30 @@ def test_purge_transcription_usage_default_retention(ignored, settings):
 
 
 @freeze_time("2026-10-19 12:00:00")
-def test_purge_transcription_usage_custom_retention_and_batches(settings):
+def test_purge_transcription_usage_custom_retention_and_batches(
+    settings, django_capture_on_commit_callbacks
+):
     """A shorter retention removes all expired batches and keeps the quota window."""
     settings.TRANSCRIPTION_USAGE_RETENTION_DAYS = 1
     cutoff = timezone.now() - timedelta(days=1)
-    factories.TranscriptionUsageFactory.create_batch(
+    expired = factories.TranscriptionUsageFactory.create_batch(
         5, submitted_at=cutoff - timedelta(seconds=1)
     )
     recent = factories.TranscriptionUsageFactory(submitted_at=cutoff)
     output = StringIO()
 
-    call_command("purge_transcription_usage", batch_size=2, stdout=output)
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        call_command("purge_transcription_usage", batch_size=2, stdout=output)
+    [run] = find_events(events, "management.command")
+    purges = find_events(events, "transcription.usage.purge")
+    assert len(purges) == len(expired)
+    assert {event["entity"]["target"]["id"] for event in purges} == {
+        str(usage.pk) for usage in expired
+    }
+    assert all(
+        event["lasuite"]["details"]["run_id"] == run["lasuite"]["details"]["run_id"]
+        for event in purges
+    )
 
     assert list(models.TranscriptionUsage.objects.values_list("pk", flat=True)) == [
         recent.pk

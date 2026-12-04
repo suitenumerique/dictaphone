@@ -10,6 +10,7 @@ from audio_extractor.api_models import (
     ValidationCompletion,
     ValidationJob,
 )
+from audio_extractor.auditing import configure_audit_logging
 from audio_extractor.http_client import close_session, configure_session
 from audio_extractor.sentry import init_sentry
 from audio_extractor.settings import Settings
@@ -25,6 +26,7 @@ def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
+    configure_audit_logging()
     payload = json.load(sys.stdin)
     settings = Settings.model_validate(payload["settings"])
     model = TranscodingJob if settings.mode == "transcoding" else ValidationJob

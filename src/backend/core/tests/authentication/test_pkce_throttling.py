@@ -7,6 +7,7 @@ from django.core.cache import cache
 from django.test import RequestFactory
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from mozilla_django_oidc.utils import generate_code_challenge
 from rest_framework.response import Response
 from rest_framework.test import APIClient, APIRequestFactory
@@ -76,12 +77,17 @@ def test_failures_limit_and_expire(timer, caplog):
     """Failed exchanges block the next request and log the IP without credentials."""
     assert send().status_code == 400
     assert send().status_code == 400
-    response = send()
+    with capture_audit() as audit_events:
+        response = send()
     assert response.status_code == 429
     assert response["Retry-After"] == "60"
     assert "127.0.0.1" in caplog.text
     assert "rate limit reached" in caplog.text
     assert PAYLOAD["code"] not in caplog.text
+    [event] = find_events(audit_events, "user.mobile_login")
+    assert event["lasuite"]["outcome"] == "denied"
+    assert event["event"]["reason"] == "rate_limited"
+    assert event["http"]["response"]["status_code"] == 429
     timer.return_value = 150
     assert send()["Retry-After"] == "30"
     timer.return_value = 180
@@ -95,8 +101,15 @@ def test_failures_limit_and_expire(timer, caplog):
 def test_malformed_requests_count(payload, content_type):
     """Schema validation and JSON parser errors also consume the allowance."""
     client = APIClient()
-    for _ in range(2):
-        assert client.post(URL, payload, content_type=content_type).status_code == 400
+    with capture_audit() as audit_events:
+        for _ in range(2):
+            assert (
+                client.post(URL, payload, content_type=content_type).status_code == 400
+            )
+    first, second = find_events(audit_events, "user.mobile_login")
+    for event in (first, second):
+        assert event["event"]["reason"] == "validation_error"
+        assert "error" not in event
     assert send(client).status_code == 429
 
 

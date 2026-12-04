@@ -7,6 +7,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework.test import APIClient
 
 from core import factories
@@ -54,7 +55,11 @@ def test_api_files_restore_authenticated_owner_success():
     now = timezone.now() - timedelta(days=15)
     file = factories.FileFactory(deleted_at=now, creator=user)
 
-    response = client.post(f"/api/v1.0/files/{file.id!s}/restore/")
+    with capture_audit() as events:
+        response = client.post(f"/api/v1.0/files/{file.id!s}/restore/")
+    [event] = find_events(events, "file.restore")
+    assert event["event"]["outcome"] == "success"
+    assert event["entity"]["target"]["id"] == str(file.pk)
 
     assert response.status_code == 200
     assert response.json() == {"detail": "file has been successfully restored."}

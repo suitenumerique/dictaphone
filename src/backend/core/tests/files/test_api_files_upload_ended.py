@@ -12,6 +12,7 @@ from django.utils import timezone
 import pytest
 from botocore.exceptions import ClientError
 from freezegun import freeze_time
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework.test import APIClient
 
 from core import factories, models
@@ -152,10 +153,30 @@ def test_api_file_upload_ended_success(mock_queue, settings):
     ).exists()
 
     now = timezone.now()
-    with freeze_time(now):
-        response = client.post(f"/api/v1.0/files/{file.id!s}/upload-ended/")
+    with freeze_time(now), capture_audit() as audit_events:
+        response = client.post(
+            f"/api/v1.0/files/{file.id!s}/upload-ended/",
+            HTTP_USER_AGENT="Dictaphone Mobile",
+            REMOTE_ADDR="192.0.2.42",
+        )
 
     assert response.status_code == 200
+    [inspection] = find_events(audit_events, "file.upload.inspect")
+    [finalization] = find_events(audit_events, "file.upload.finalize")
+    assert finalization["event"]["outcome"] == "success"
+    assert inspection["entity"] == finalization["entity"]
+    assert finalization["entity"]["target"]["raw"] == {
+        "filename": "my_file.txt",
+        "size": 8,
+        "mimetype": "text/plain",
+    }
+    assert finalization["user"]["id"] == str(user.pk)
+    assert "email" not in finalization["user"]
+    assert "full_name" not in finalization["user"]
+    assert finalization["lasuite"]["actor"]["sub"] == user.sub
+    assert finalization["client"]["ip"] == "192.0.2.42"
+    assert finalization["user_agent"]["original"] == "Dictaphone Mobile"
+    assert finalization["http"]["request"]["method"] == "POST"
 
     file.refresh_from_db()
     assert file.upload_state == FileUploadStateChoices.READY
@@ -226,10 +247,17 @@ def test_api_file_upload_ended_mimetype_not_allowed(settings, caplog):
         BytesIO(b"my prose"),
     )
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.WARNING), capture_audit() as audit_events:
         response = client.post(f"/api/v1.0/files/{file.id!s}/upload-ended/")
 
     assert response.status_code == 400
+    [inspection] = find_events(audit_events, "file.upload.inspect")
+    [finalization] = find_events(audit_events, "file.upload.finalize")
+    assert inspection["event"]["outcome"] == "success"
+    assert finalization["event"]["outcome"] == "failure"
+    assert inspection["entity"] == finalization["entity"]
+    assert inspection["http"]["request"]["id"] == finalization["http"]["request"]["id"]
+    assert finalization["error"]["message"] == "file_type_not_allowed"
     assert (
         f"upload_ended: mimetype not allowed text/plain for file {file.original_object.key}"
         in caplog.text
@@ -451,8 +479,15 @@ def test_api_upload_ended_file_size_exceeded(settings, caplog):
         BytesIO(b"my prose"),
     )
 
-    with caplog.at_level(logging.INFO, logger="core.api.viewsets"):
+    with (
+        caplog.at_level(logging.INFO, logger="core.api.viewsets"),
+        capture_audit() as audit_events,
+    ):
         response = client.post(f"/api/v1.0/files/{file.id!s}/upload-ended/")
+    [finalization] = find_events(audit_events, "file.upload.finalize")
+    assert finalization["event"]["outcome"] == "failure"
+    assert finalization["error"]["message"] == "file_size_exceeded"
+    assert finalization["entity"]["target"]["raw"]["size"] == 8
     assert (
         f"upload_ended: file size (8) for file {file.original_object.key} "
         "higher than the allowed max size" in caplog.text

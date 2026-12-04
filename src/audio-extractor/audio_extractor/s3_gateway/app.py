@@ -2,14 +2,18 @@
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable
+from uuid import uuid4
 
 import aiohttp
 from aiohttp import web
+from lasuite.future.logging import audit
 from multidict import CIMultiDict
 from pydantic import ValidationError
 
+from audio_extractor.auditing import configure_audit_logging
 from audio_extractor.sentry import init_sentry
 
 from .headers import RESPONSE_HEADERS, forward_headers
@@ -20,7 +24,20 @@ LOGGER = logging.getLogger("audio_extractor.s3_gateway")
 CHUNK_SIZE = 64 * 1024
 LOG_REASON = web.RequestKey("log_reason", str)
 LOG_UPSTREAM = web.RequestKey("log_upstream", str)
+LOG_TARGET_URL = web.RequestKey("log_target_url", str)
+LOG_BYTES_TRANSFERRED = web.RequestKey("log_bytes_transferred", int)
 LOG_ERROR = web.RequestKey("log_error", str)
+REQUEST_ID_PATTERN = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
+
+
+def _request_id(request):
+    """Accept the worker's UUID and replace missing or arbitrary header values."""
+    values = request.headers.getall("X-Request-ID", [])
+    if len(values) == 1 and REQUEST_ID_PATTERN.fullmatch(values[0]):
+        return values[0]
+    return str(uuid4())
 
 
 @web.middleware
@@ -28,7 +45,9 @@ async def log_requests(request, handler):
     """Log transfer outcomes without raw URLs, headers, or exception messages."""
     if request.path == "/healthz":
         return await handler(request)
-    started = time.monotonic()
+    if request.path == "/proxy":
+        request[LOG_BYTES_TRANSFERRED] = 0
+    started_at_ns = time.monotonic_ns()
     status = 500
     try:
         response = await handler(request)
@@ -47,17 +66,39 @@ async def log_requests(request, handler):
             default_reason = "internal_error"
         reason = request.get(LOG_REASON, default_reason)
         method = request.method if request.method in {"GET", "PUT"} else "OTHER"
+        failed = status >= 400 or reason != "complete"
+        upstream = request.get(LOG_UPSTREAM)
+        error = request.get(LOG_ERROR)
+        duration = time.monotonic_ns() - started_at_ns
+        duration_ms = duration / 1_000_000
         LOGGER.log(
-            logging.WARNING if status >= 400 or reason != "complete" else logging.INFO,
+            logging.WARNING if failed else logging.INFO,
             "Gateway request method=%s status=%s upstream=%s reason=%s "
             "error=%s duration_ms=%.1f",
             method,
             status,
-            request.get(LOG_UPSTREAM, "-"),
+            upstream or "-",
             reason,
-            request.get(LOG_ERROR, "-"),
-            (time.monotonic() - started) * 1000,
+            error or "-",
+            duration_ms,
         )
+        if request.path == "/proxy":
+            # A stream can fail after its success status has been sent.
+            audit.log(
+                "s3.proxy",
+                request=audit.RequestContext(
+                    request_id=_request_id(request), method=method, path="/proxy"
+                ),
+                outcome=audit.Outcome.FAILURE if failed else audit.Outcome.SUCCESS,
+                status_code=status,
+                duration=duration,
+                error_type=error,
+                upstream=upstream,
+                target_url=request.get(LOG_TARGET_URL),
+                bytes_transferred=request.get(LOG_BYTES_TRANSFERRED),
+                transfer_reason=reason,
+                duration_ms=duration_ms,
+            )
 
 
 # pylint: disable=too-many-statements
@@ -141,6 +182,7 @@ def create_app(  # noqa: PLR0915 - lifecycle
                 request.headers["X-Target-URL"], request.method, grants
             )
             request[LOG_UPSTREAM] = target.raw_authority
+            request[LOG_TARGET_URL] = str(target.with_query(None))
             request[LOG_REASON] = "headers_not_allowed"
             headers = forward_headers(request, target)
         except ValueError, UnicodeError:
@@ -162,6 +204,12 @@ def create_app(  # noqa: PLR0915 - lifecycle
             raise web.HTTPForbidden(text="GET body forbidden")
         active += 1
         response = None
+
+        async def upload_chunks():
+            async for chunk in request.content.iter_chunked(CHUNK_SIZE):
+                request[LOG_BYTES_TRANSFERRED] += len(chunk)
+                yield chunk
+
         try:
             async with (
                 asyncio.timeout(config.timeout_seconds),
@@ -170,9 +218,7 @@ def create_app(  # noqa: PLR0915 - lifecycle
                     target,
                     headers=headers,
                     allow_redirects=False,
-                    data=request.content.iter_chunked(CHUNK_SIZE)
-                    if request.method == "PUT"
-                    else None,
+                    data=upload_chunks() if request.method == "PUT" else None,
                 ) as upstream,
             ):
                 if upstream.status < 200 or (
@@ -203,6 +249,7 @@ def create_app(  # noqa: PLR0915 - lifecycle
                 await response.prepare(request)
                 async for chunk in upstream.content.iter_chunked(CHUNK_SIZE):
                     await response.write(chunk)
+                    request[LOG_BYTES_TRANSFERRED] += len(chunk)
                 await response.write_eof()
                 return response
         except (aiohttp.ClientError, OSError, TimeoutError) as exc:
@@ -261,6 +308,7 @@ def main():
     except ValueError, TypeError, KeyError:
         LOGGER.error("Invalid S3 gateway configuration")
         raise SystemExit(1) from None
+    configure_audit_logging(service_name="dictaphone-s3-gateway", node_role="gateway")
     web.run_app(
         app,
         port=config.port,

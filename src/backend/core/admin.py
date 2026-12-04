@@ -15,8 +15,10 @@ from django.urls import path, reverse
 from django.utils.translation import gettext_lazy as _
 
 from kombu.exceptions import KombuError
+from lasuite.future.logging.audit.admin import AuditedModelAdminMixin
 
 from . import models
+from .admin_auditing import UserMergeAuditMixin
 from .audio_jobs import start_audio_extraction
 from .tasks.file import (
     TranscriptionAlreadyPending,
@@ -237,7 +239,7 @@ class MergeUsersForm(forms.Form):
 
 
 @admin.register(models.User)
-class UserAdmin(auth_admin.UserAdmin):
+class UserAdmin(UserMergeAuditMixin, auth_admin.UserAdmin):
     """Admin class for the User model"""
 
     inlines = (FileInline,)
@@ -362,6 +364,7 @@ class UserAdmin(auth_admin.UserAdmin):
     def merge_users_view(self, request):
         """Review the chosen accounts and execute only on explicit confirmation."""
         if not self.has_merge_permission(request):
+            self._audit_merge_denied(request)
             raise PermissionDenied
         request.current_app = self.admin_site.name
         form = MergeUsersForm(
@@ -382,10 +385,12 @@ class UserAdmin(auth_admin.UserAdmin):
                 try:
                     self._merge_users(request, source.pk, target.pk)
                 except models.User.DoesNotExist:
+                    self._audit_merge(request, source.pk, target.pk, "not_found")
                     form.add_error(
                         None, _("One of the selected users no longer exists.")
                     )
                 except IntegrityError:
+                    self._audit_merge(request, source.pk, target.pk, "integrity_error")
                     logger.exception(
                         "Could not merge user %s into %s", source.pk, target.pk
                     )
@@ -399,7 +404,6 @@ class UserAdmin(auth_admin.UserAdmin):
                     return redirect(
                         f"{self.admin_site.name}:core_user_change", target.pk
                     )
-
         return TemplateResponse(
             request,
             "admin/core/user/merge.html",
@@ -414,7 +418,6 @@ class UserAdmin(auth_admin.UserAdmin):
 
     @transaction.atomic
     def _merge_users(self, request, source_id, target_id):
-        """Transfer ownership and usage before deleting the source account."""
         users = {
             user.pk: user
             for user in models.User.objects.select_for_update()
@@ -432,10 +435,11 @@ class UserAdmin(auth_admin.UserAdmin):
         )
         self.log_deletions(request, [users[source_id]])
         users[source_id].delete()
+        self._audit_merge_on_commit(request, source_id, target_id)
 
 
 @admin.register(models.File)
-class FileAdmin(admin.ModelAdmin):
+class FileAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     """Admin class for the File model."""
 
     inlines = (AiFileJobInline, AudioJobInline)
@@ -630,7 +634,8 @@ class FileAdmin(admin.ModelAdmin):
 
     def delete_model(self, request, obj):
         """Hard delete instead of calling model.delete()."""
-        hard_delete_file(obj)
+        with self.audit_deletion(request, obj):
+            hard_delete_file(obj)
 
     def get_deleted_objects(self, objs, request):
         """File deletion owns job cleanup even when jobs cannot be deleted directly."""
@@ -642,9 +647,8 @@ class FileAdmin(admin.ModelAdmin):
         return deleted, counts, permissions_needed, protected
 
     def delete_queryset(self, request, queryset):
-        """Hard delete all selected files."""
         for file in queryset:
-            hard_delete_file(file)
+            self.delete_model(request, file)
 
     @admin.action(description=_("Start audio extraction"))
     def start_audio_extraction(self, request, queryset):
@@ -865,7 +869,7 @@ class TranscriptionUsageAdminForm(forms.ModelForm):
 
 
 @admin.register(models.TranscriptionUsage)
-class TranscriptionUsageAdmin(admin.ModelAdmin):
+class TranscriptionUsageAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     """Inspect and delete quota charges or edit their exemption and explanation."""
 
     form = TranscriptionUsageAdminForm
@@ -987,7 +991,7 @@ class AudioJobAdmin(AudioJobDurationMixin, admin.ModelAdmin):
 
 
 @admin.register(models.AccessBypassEmail)
-class AccessBypassEmailAdmin(admin.ModelAdmin):
+class AccessBypassEmailAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     """Manage email exceptions to the OIDC role policy."""
 
     list_display = ("email", "is_active", "expires_at", "created_at")

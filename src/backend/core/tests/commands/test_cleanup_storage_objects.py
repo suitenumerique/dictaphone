@@ -10,6 +10,7 @@ from django.utils import timezone
 
 import pytest
 from botocore.exceptions import ClientError
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core import factories, models
 from core.storage import get_storage_for_object
@@ -51,7 +52,9 @@ def test_failed_ai_job_deletes_migrated_artifacts_after_commit(
     assert not job.file.storage_objects.filter(pk=copy.pk).exists()
 
 
-def test_job_cleanup_backfills_and_expires_only_selected_jobs():
+def test_job_cleanup_backfills_and_expires_only_selected_jobs(
+    django_capture_on_commit_callbacks,
+):
     """Preview job selection, release quota on expiry, and honor active audio leases."""
     file = factories.FileFactory()
     jobs = [
@@ -80,7 +83,20 @@ def test_job_cleanup_backfills_and_expires_only_selected_jobs():
         stuck.refresh_from_db()
         assert stuck.status == "pending"
 
-        call_command("cleanup_storage_objects", stdout=StringIO(), **options)
+        with (
+            capture_audit() as events,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            call_command("cleanup_storage_objects", stdout=StringIO(), **options)
+        [command] = find_events(events, "management.command")
+        assert command["event"]["outcome"] == "success"
+        assert command["lasuite"]["details"]["command"] == "cleanup_storage_objects"
+        [expiry] = find_events(events, "ai.job.expire")
+        assert expiry["entity"]["target"]["id"] == str(stuck.pk)
+        assert {
+            event["entity"]["target"]["id"]
+            for event in find_events(events, "storage.object.delete.schedule")
+        } == {str(failed.result_object_id), str(audio.output_object_id)}
         assert {call.args[0].pk for call in storage.call_args_list} == {
             stuck.result_object_id,
             failed.result_object_id,

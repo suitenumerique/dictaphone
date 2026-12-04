@@ -6,6 +6,7 @@ import json
 import logging
 from datetime import timedelta
 from math import ceil
+from time import perf_counter_ns
 from urllib.parse import urljoin
 
 from django.conf import settings
@@ -14,9 +15,11 @@ from django.db.models import Max, Sum
 from django.utils import timezone
 
 import requests as requests_lib
+from lasuite.future.logging import audit
 from pydantic import ValidationError
 
 from core import analytics
+from core.auditing import file_target, log_service_call, outbound_request_id
 from core.configuration import get_profile_for_email
 from core.external_sources import fetch_external_source
 from core.models import (
@@ -78,10 +81,11 @@ session.headers.update({"User-Agent": settings.APP_EXTERNAL_USER_AGENT})
 
 @app.task(queue=BACKEND_QUEUE)
 @transaction.atomic
-def process_file_deletion(file_id):
+def process_file_deletion(file_id, *, audit_context=None):
     """
     Process the deletion of a file.
     Delete its storage objects before removing the database record.
+    Preserve the originating command's audit context if cleanup is deferred.
     """
     logger.info("Processing file deletion for %s", file_id)
     try:
@@ -94,16 +98,16 @@ def process_file_deletion(file_id):
         logger.error("To process a file deletion, it must be hard deleted first.")
         return
 
-    if _defer_audio_cleanup(file, process_file_deletion):
+    if _defer_audio_cleanup(file, process_file_deletion, audit_context=audit_context):
         return
 
-    delete_file_objects(file)
+    delete_file_objects(file, audit_context=audit_context)
 
 
 @app.task(queue=BACKEND_QUEUE)
 @transaction.atomic
-def process_original_file_data_deletion(file_id):
-    """Delete only original source file data and keep DB record."""
+def process_original_file_data_deletion(file_id, *, audit_context=None):
+    """Delete only original file data, preserving command attribution on retries."""
     logger.info("Processing original file data deletion for %s", file_id)
     try:
         file = File.objects.select_for_update(no_key=True).get(id=file_id)
@@ -115,20 +119,24 @@ def process_original_file_data_deletion(file_id):
         return
     file.lifecycle_state = FileLifecycleStateChoices.PENDING_ORIGINAL_DATA_DELETION
     file.save(update_fields=["lifecycle_state"])
-    if _defer_audio_cleanup(file, process_original_file_data_deletion):
+    if _defer_audio_cleanup(
+        file, process_original_file_data_deletion, audit_context=audit_context
+    ):
         return
-    delete_file_objects(file, original_only=True)
+    delete_file_objects(file, original_only=True, audit_context=audit_context)
     file.lifecycle_state = FileLifecycleStateChoices.ORIGINAL_DATA_DELETED
     file.save(update_fields=["lifecycle_state"])
 
 
-def _defer_audio_cleanup(file, task):
+def _defer_audio_cleanup(file, task, *, audit_context):
     """Keep keys and tombstones until outstanding signed uploads expire."""
     deadline = file.audio_jobs.aggregate(deadline=Max("expires_at"))["deadline"]
     if deadline and deadline > timezone.now():
         countdown = ceil((deadline - timezone.now()).total_seconds()) + 1
+        # A deferred task can execute in a different worker after the command exits.
+        kwargs = {"audit_context": audit_context} if audit_context is not None else None
         transaction.on_commit(
-            lambda: task.apply_async(args=[file.id], countdown=countdown)
+            lambda: task.apply_async(args=[file.id], kwargs=kwargs, countdown=countdown)
         )
         return True
     return False
@@ -249,6 +257,8 @@ def call_transcribe_service(ai_job_id):
     """Submit a reserved job, preserving its input and identity across retries."""
     error = None
     retryable = False
+    submit_url = settings.AI_SERVICE_URL + "async-jobs/transcribe/"
+    request_id = None
     with transaction.atomic():
         try:
             ai_job = (
@@ -268,6 +278,7 @@ def call_transcribe_service(ai_job_id):
 
         file = ai_job.file
         validation = ai_job.validated_audio_job
+        submission_started_at = perf_counter_ns()
         try:
             _validate_transcription_audio(file, validation)
             if not _duration_is_allowed(file):
@@ -278,19 +289,24 @@ def call_transcribe_service(ai_job_id):
             if not _reserve_transcription_audio(ai_job):
                 return ai_job.id
 
+            source_url = generate_download_object_url(
+                validation.source_job.output_object,
+                expires_in=60 * 60 * 24,
+                override_domain=False,
+            )
+            request_id = outbound_request_id()
             response = session.post(
-                settings.AI_SERVICE_URL + "async-jobs/transcribe/",
+                submit_url,
                 json={
                     "user_sub": file.creator.sub,
                     "user_email": file.creator.email,
                     "language": ai_job.language,
-                    "cloud_storage_url": generate_download_object_url(
-                        validation.source_job.output_object,
-                        expires_in=60 * 60 * 24,
-                        override_domain=False,
-                    ),
+                    "cloud_storage_url": source_url,
                 },
-                headers={"Authorization": f"Bearer {settings.AI_SERVICE_API_KEY}"},
+                headers={
+                    "Authorization": f"Bearer {settings.AI_SERVICE_API_KEY}",
+                    "X-Request-ID": request_id,
+                },
                 timeout=10,
                 stream=True,
             )
@@ -310,6 +326,18 @@ def call_transcribe_service(ai_job_id):
             TypeError,
             RuntimeError,
         ) as exc:
+            if request_id is not None:
+                log_service_call(
+                    "ai_service.transcript.submit",
+                    file,
+                    submit_url,
+                    "summary",
+                    request_id=request_id,
+                    duration=perf_counter_ns() - submission_started_at,
+                    outcome=audit.Outcome.FAILURE,
+                    ai_job_id=str(ai_job.pk),
+                    job_type=ai_job.type,
+                )
             error = exc
             retryable = _is_retryable_transcription_error(exc)
             if (
@@ -322,6 +350,17 @@ def call_transcribe_service(ai_job_id):
         else:
             ai_job.remote_job_id = remote_job_id
             ai_job.save(update_fields=["remote_job_id", "updated_at"])
+            log_service_call(
+                "ai_service.transcript.submit",
+                file,
+                submit_url,
+                "summary",
+                request_id=request_id,
+                duration=perf_counter_ns() - submission_started_at,
+                summary_job_id=remote_job_id,
+                ai_job_id=str(ai_job.pk),
+                job_type=ai_job.type,
+            )
             logger.info("Transcription job submitted for file %s", file.id)
 
     # Commit terminal failure before raising; autoretry runs outside the job lock.
@@ -335,9 +374,13 @@ def call_transcribe_service(ai_job_id):
 def _submit_summary_job(ai_summary_job, ai_transcript_job, transcript):
     """Submit a summary job while keeping sensitive errors out of telemetry."""
     file = ai_transcript_job.file
+    summary_url = settings.AI_SERVICE_URL + "async-jobs/summarize/"
+    summary_job_id = None
+    request_id = outbound_request_id()
+    submission_started_at = perf_counter_ns()
     try:
         summary_response = session.post(
-            settings.AI_SERVICE_URL + "async-jobs/summarize/",
+            summary_url,
             json={
                 "user_sub": file.creator.sub,
                 "user_email": file.creator.email,
@@ -346,11 +389,12 @@ def _submit_summary_job(ai_summary_job, ai_transcript_job, transcript):
             },
             headers={
                 "Authorization": f"Bearer {settings.AI_SERVICE_API_KEY}",
+                "X-Request-ID": request_id,
             },
             timeout=10,
             stream=True,
         )
-        ai_summary_job.remote_job_id = json.loads(
+        summary_job_id = ai_summary_job.remote_job_id = json.loads(
             read_response(
                 summary_response,
                 settings.PAYLOAD_SERVICE_RESPONSE_MAX_BYTES,
@@ -371,6 +415,19 @@ def _submit_summary_job(ai_summary_job, ai_transcript_job, transcript):
         logger.error("Creating summary job failed for file %s", file.id)
         ai_summary_job.mark_failed()
         raise RuntimeError("Creating summary job failed") from None
+    finally:
+        log_service_call(
+            "ai_service.summary.submit",
+            file,
+            summary_url,
+            "summary",
+            request_id=request_id,
+            duration=perf_counter_ns() - submission_started_at,
+            summary_job_id=summary_job_id,
+            ai_job_id=str(ai_summary_job.pk),
+            job_type=ai_summary_job.type,
+            outcome=audit.Outcome.SUCCESS if summary_job_id else audit.Outcome.FAILURE,
+        )
 
     with transaction.atomic():
         pending = AiFileJob.objects.select_for_update().filter(
@@ -382,21 +439,60 @@ def _submit_summary_job(ai_summary_job, ai_transcript_job, transcript):
     logger.info("Summary job created for file %s", file.id)
 
 
-@transaction.atomic
-def _complete_ai_job(job_id, content, content_type):
-    """Serialize result publication with terminal failure and expiry."""
-    job = (
-        AiFileJob.objects.select_for_update()
-        .filter(pk=job_id, status=AiJobStatusChoices.PENDING)
-        .first()
-    )
-    if job is None:
-        return False
-    store_result(job.result_object, content, content_type)
-    job.status = AiJobStatusChoices.SUCCESS
-    job.failure_reason = ""
-    job.save(update_fields=["status", "failure_reason", "updated_at"])
+def _complete_ai_job(job_id, content, content_type, *, request_id, started_at_ns):
+    """Publish a pending job under lock, returning False if it is no longer pending.
+
+    Audit success on commit and publication errors after rollback, then re-raise.
+    """
+    audit_fields = None
+    try:
+        with transaction.atomic():
+            job = (
+                AiFileJob.objects.select_for_update()
+                .filter(pk=job_id, status=AiJobStatusChoices.PENDING)
+                .first()
+            )
+            if job is None:
+                return False
+            # Capture fields before writes so auditing needs no queries after rollback.
+            audit_fields = _result_publication_audit_fields(job, request_id)
+            store_result(job.result_object, content, content_type)
+            job.status = AiJobStatusChoices.SUCCESS
+            job.failure_reason = ""
+            job.save(update_fields=["status", "failure_reason", "updated_at"])
+            transaction.on_commit(
+                lambda: _audit_result_publication(audit_fields, started_at_ns),
+                robust=True,
+            )
+    except Exception as exc:
+        if audit_fields is not None:
+            _audit_result_publication(audit_fields, started_at_ns, type(exc).__name__)
+        raise
     return True
+
+
+def _result_publication_audit_fields(job, request_id):
+    """Snapshot the request, file target, and job identifiers for the audit event."""
+    return {
+        "request": audit.RequestContext(
+            request_id=request_id, method="GET" if request_id else None
+        ),
+        "target": file_target(job.file),
+        "ai_job_id": str(job.pk),
+        "summary_job_id": job.remote_job_id,
+        "job_type": job.type,
+    }
+
+
+def _audit_result_publication(fields, started_at_ns, error_type=None):
+    """Audit result processing with elapsed nanoseconds from the worker."""
+    audit.log(
+        f"file.ai_job.{fields['job_type']}.result.store",
+        outcome=audit.Outcome.FAILURE if error_type else audit.Outcome.SUCCESS,
+        error_type=error_type,
+        duration=perf_counter_ns() - started_at_ns,
+        **fields,
+    )
 
 
 @app.task(
@@ -423,19 +519,40 @@ def handle_transcript_received(remote_job_id, url: str | None):
         file.id,
         redact_url(url),
     )
+    request_id = outbound_request_id() if url is not None else None
+    processing_started_at = perf_counter_ns()
     try:
         if url is None:
             content = json.dumps({"segments": [], "word_segments": []}).encode("utf-8")
         else:
             content = read_response(
-                fetch_external_source(session, url), result_limit("transcript")
+                fetch_external_source(session, url, request_id=request_id),
+                result_limit("transcript"),
             )
         transcript = _parse_transcript(content)
-    except ValueError, TypeError:
+    except (ValueError, TypeError) as exc:
+        _audit_result_publication(
+            _result_publication_audit_fields(ai_transcript_job, request_id),
+            processing_started_at,
+            error_type=type(exc).__name__,
+        )
         ai_transcript_job.mark_failed()
         raise
+    except requests_lib.RequestException as exc:
+        _audit_result_publication(
+            _result_publication_audit_fields(ai_transcript_job, request_id),
+            processing_started_at,
+            error_type=type(exc).__name__,
+        )
+        raise
 
-    if not _complete_ai_job(ai_transcript_job.pk, content, "application/json"):
+    if not _complete_ai_job(
+        ai_transcript_job.pk,
+        content,
+        "application/json",
+        request_id=request_id,
+        started_at_ns=processing_started_at,
+    ):
         return
     logger.info(
         "Transcript stored for file %s & url %r",
@@ -500,19 +617,40 @@ def store_summary(remote_job_id, url):
     file = ai_summary_job.file
 
     logger.info("Storing summary for file %s & url %r", file.id, redact_url(url))
+    request_id = outbound_request_id()
+    processing_started_at = perf_counter_ns()
     try:
         content = read_response(
-            fetch_external_source(session, url), result_limit("summary")
+            fetch_external_source(session, url, request_id=request_id),
+            result_limit("summary"),
         )
         try:
             content.decode("utf-8")
         except UnicodeDecodeError:
             raise ValueError("Invalid summary data") from None
-    except ValueError:
+    except ValueError as exc:
+        _audit_result_publication(
+            _result_publication_audit_fields(ai_summary_job, request_id),
+            processing_started_at,
+            error_type=type(exc).__name__,
+        )
         ai_summary_job.mark_failed()
         raise
+    except requests_lib.RequestException as exc:
+        _audit_result_publication(
+            _result_publication_audit_fields(ai_summary_job, request_id),
+            processing_started_at,
+            error_type=type(exc).__name__,
+        )
+        raise
 
-    if _complete_ai_job(ai_summary_job.pk, content, "text/plain"):
+    if _complete_ai_job(
+        ai_summary_job.pk,
+        content,
+        "text/plain",
+        request_id=request_id,
+        started_at_ns=processing_started_at,
+    ):
         logger.info("Summary stored for file %s & url %r", file.id, redact_url(url))
 
 
@@ -545,10 +683,15 @@ def create_document_in_docs(ai_job_id):
             f"Document creation is already in progress for AI job {ai_job.id}"
         )
 
+    docs_url = urljoin(settings.DOCS_BASE_URL, "/api/v1.0/documents/create-for-owner/")
+    request_id = outbound_request_id()
+    saved_docs_id = None
+    failure_code = "push_failed"
+    service_call_started_at = perf_counter_ns()
     try:
         content = ai_job.to_markdown(ai_job.file.creator.language)
         response = session.post(
-            urljoin(settings.DOCS_BASE_URL, "/api/v1.0/documents/create-for-owner/"),
+            docs_url,
             json={
                 "title": ai_job.file.title,
                 "content": content,
@@ -558,6 +701,7 @@ def create_document_in_docs(ai_job_id):
             },
             headers={
                 "Authorization": f"Bearer {settings.DOCS_SERVER_TO_SERVER_API_KEY}",
+                "X-Request-ID": request_id,
             },
             timeout=(20, 3 * 60),
             stream=True,
@@ -578,6 +722,7 @@ def create_document_in_docs(ai_job_id):
         except requests_lib.RequestException:
             if response.status_code != 201:
                 raise
+            failure_code = "response_unreadable"
             logger.error(
                 "Failed to read created Docs document response for file %s, "
                 "do not retry to avoid creating multiple files on docs",
@@ -594,7 +739,9 @@ def create_document_in_docs(ai_job_id):
         AiFileJob.objects.filter(pk=ai_job.pk).update(
             docs_app_id=docs_app_id,
         )
+        saved_docs_id = docs_app_id
     except requests_lib.ReadTimeout:
+        failure_code = "remote_outcome_unknown"
         logger.error(
             "Request to Docs timed out for file %s, "
             "do not considering this a failure to avoid creating multiple files on docs",
@@ -608,4 +755,16 @@ def create_document_in_docs(ai_job_id):
     finally:
         AiFileJob.objects.filter(pk=ai_job.pk).update(
             docs_creation_in_progress=False,
+        )
+        log_service_call(
+            "file.ai_job.transcript.docs_integration.create",
+            ai_job.file,
+            docs_url,
+            "docs",
+            request_id=request_id,
+            duration=perf_counter_ns() - service_call_started_at,
+            docs_id=saved_docs_id,
+            ai_job_id=str(ai_job.pk),
+            outcome=audit.Outcome.SUCCESS if saved_docs_id else audit.Outcome.FAILURE,
+            failure_code=None if saved_docs_id else failure_code,
         )

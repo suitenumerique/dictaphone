@@ -10,6 +10,7 @@ import socket
 import ssl
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
+from uuid import UUID
 
 import aiohttp
 import boto3
@@ -20,6 +21,7 @@ from botocore.auth import S3SigV4QueryAuth
 from botocore.awsrequest import AWSRequest
 from botocore.config import Config
 from botocore.credentials import Credentials
+from lasuite.future.logging.audit.testing import capture_audit
 
 from audio_extractor import s3_gateway as gateway
 from audio_extractor.http_client import configure_session
@@ -609,18 +611,55 @@ async def test_request_logs_explain_outcomes_without_credentials(start_gateway, 
     """Log completed transfers without credentials or body contents."""
     caplog.set_level(logging.INFO, logger="audio_extractor.s3_gateway")
 
-    async def upstream(_request):
+    async def upstream(request):
+        assert "X-Request-ID" not in request.headers
         return web.Response(body=b"SECRET_BODY")
 
+    request_id = "de305d54-75b4-431b-adb2-eb6b9e546014"
+    signed_target = (
+        TARGET
+        + "&X-Amz-Credential=SECRET_CREDENTIAL"
+        + "&X-Amz-Security-Token=SECRET_TOKEN"
+    )
     client = await start_gateway(upstream)
     caplog.clear()
-    assert (await client.get("/healthz")).status == 200
-    assert not caplog.records
-    response = await client.get("/proxy", headers={"X-Target-URL": TARGET})
-    assert await response.read() == b"SECRET_BODY"
-    log = request_log(caplog)
-    assert "method=GET status=200 upstream=storage.test reason=complete" in log
-    assert "duration_ms=" in log
+    with capture_audit() as events:
+        assert (await client.get("/healthz")).status == 200
+        assert not caplog.records
+        assert not events
+        response = await client.get(
+            "/proxy",
+            headers={"X-Target-URL": signed_target, "X-Request-ID": request_id},
+        )
+        assert await response.read() == b"SECRET_BODY"
+        log = request_log(caplog)
+        assert "method=GET status=200 upstream=storage.test reason=complete" in log
+        assert "duration_ms=" in log
+        response = await client.put(
+            "/proxy?SECRET_QUERY",
+            headers={"X-Target-URL": TARGET, "X-Request-ID": "SECRET_HEADER"},
+        )
+        assert response.status == 403
+    success, failure = events
+    assert success["event"]["action"] == failure["event"]["action"] == "s3.proxy"
+    assert success["event"]["outcome"] == "success"
+    assert success["http"] == {
+        "request": {"method": "GET", "id": request_id},
+        "response": {"status_code": 200},
+    }
+    assert success["lasuite"]["details"]["upstream"] == "storage.test"
+    target_url = success["lasuite"]["details"]["target_url"]
+    assert target_url == "https://storage.test/audio-bucket/files/a"
+    assert urlsplit(target_url).query == ""
+    assert failure["event"]["outcome"] == "failure"
+    assert failure["http"]["request"]["method"] == "PUT"
+    assert UUID(failure["http"]["request"]["id"]).version == 4
+    assert failure["http"]["request"]["id"] != request_id
+    assert failure["lasuite"]["details"]["transfer_reason"] == "proxy_query_forbidden"
+    assert failure["lasuite"]["details"]["bytes_transferred"] == 0
+    assert "target_url" not in failure["lasuite"]["details"]
+    assert failure["url"] == {"path": "/proxy"}
+    assert "SECRET" not in json.dumps(events)
     await client.close()
     assert "Gateway stopped" in caplog.text
     assert "SECRET" not in caplog.text
@@ -641,6 +680,29 @@ async def test_upstream_timeout_is_sanitized(start_gateway, caplog):
     assert "error=TimeoutError" in request_log(caplog)
 
 
+async def test_audit_records_bytes_transferred(start_gateway):
+    """Record streamed payload bytes for uploads and downloads."""
+
+    async def upstream(request):
+        if request.method == "PUT":
+            assert await request.read() == b"upload bytes"
+            return web.Response()
+        return web.Response(body=b"download bytes")
+
+    client = await start_gateway(upstream)
+    headers = {"X-Target-URL": TARGET}
+    with capture_audit() as events:
+        response = await client.put("/proxy", headers=headers, data=b"upload bytes")
+        assert response.status == 200
+        response = await client.get("/proxy", headers=headers)
+        assert await response.read() == b"download bytes"
+
+    upload, download = events
+    assert upload["lasuite"]["details"]["bytes_transferred"] == len(b"upload bytes")
+    assert download["lasuite"]["details"]["bytes_transferred"] == len(b"download bytes")
+    await client.close()
+
+
 async def test_upstream_failure_mid_stream_breaks_client_response(
     start_gateway, caplog
 ):
@@ -656,17 +718,23 @@ async def test_upstream_failure_mid_stream_breaks_client_response(
         return response
 
     client = await start_gateway(upstream)
-    response = await client.get("/proxy", headers={"X-Target-URL": TARGET})
-    assert response.status == 200
-    assert await response.content.readexactly(7) == b"partial"
-    first_chunk_seen.set()
-    with pytest.raises(aiohttp.ClientPayloadError):
-        await response.read()
+    with capture_audit() as events:
+        response = await client.get("/proxy", headers={"X-Target-URL": TARGET})
+        assert response.status == 200
+        assert await response.content.readexactly(7) == b"partial"
+        first_chunk_seen.set()
+        with pytest.raises(aiohttp.ClientPayloadError):
+            await response.read()
 
-    async def logged():
-        return "reason=transfer_failed" in request_log(caplog)
+        async def logged():
+            return bool(events)
 
-    await eventually(logged)
+        await eventually(logged)
+    (event,) = events
+    assert event["http"]["response"]["status_code"] == 200
+    assert event["event"]["outcome"] == "failure"
+    assert event["lasuite"]["details"]["transfer_reason"] == "transfer_failed"
+    assert event["lasuite"]["details"]["bytes_transferred"] == len(b"partial")
     assert "error=ClientPayloadError" in request_log(caplog)
 
 

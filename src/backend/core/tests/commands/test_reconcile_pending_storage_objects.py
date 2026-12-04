@@ -10,6 +10,7 @@ from django.utils import timezone
 
 import pytest
 from botocore.exceptions import ClientError
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from storages.backends.s3 import S3Storage
 
 from core import factories, models
@@ -59,7 +60,10 @@ def test_reconcile_pending_rows_in_one_bucket(dry_run):
     storage = Mock(spec=S3Storage)
     head = storage.connection.meta.client.head_object
     head.side_effect = check_key
-    with patch("core.object_storage.get_storage_for_object", return_value=storage):
+    with (
+        patch("core.object_storage.get_storage_for_object", return_value=storage),
+        capture_audit() as events,
+    ):
         call_command(
             COMMAND, source_bucket=SOURCE_BUCKET, dry_run=dry_run, stdout=stdout
         )
@@ -69,6 +73,25 @@ def test_reconcile_pending_rows_in_one_bucket(dry_run):
     }
 
     assert "available=1, deleted=1, skipped=0, failed=0" in stdout.getvalue()
+    [run] = find_events(events, "management.command")
+    assert run["event"]["outcome"] == "success"
+    details = run["lasuite"]["details"]
+    assert details["command"] == COMMAND
+    assert details["dry_run"] is dry_run
+    assert details["objects"] == {
+        "available": 1,
+        "deleted": 1,
+        "skipped": 0,
+        "failed": 0,
+    }
+    changes = find_events(events, "storage.object.reconcile")
+    assert len(changes) == (0 if dry_run else 2)
+    assert all(
+        change["lasuite"]["details"]["run_id"] == details["run_id"]
+        for change in changes
+    )
+    assert SOURCE_BUCKET not in str(events)
+    assert original.key not in str(events)
     original.refresh_from_db()
     temporary.refresh_from_db()
     other_bucket.refresh_from_db()
@@ -98,6 +121,7 @@ def test_reconcile_continues_after_head_error():
     stdout = StringIO()
     stderr = StringIO()
     with (
+        capture_audit() as events,
         patch(
             "core.management.commands.reconcile_pending_storage_objects.head_object",
             side_effect=[error, HEAD],
@@ -113,6 +137,15 @@ def test_reconcile_continues_after_head_error():
         )
     assert "available=1, deleted=0, skipped=0, failed=1" in stdout.getvalue()
     assert stderr.getvalue() == f"object={denied.pk}: ClientError\n"
+    [run] = find_events(events, "management.command")
+    assert run["lasuite"]["outcome"] == "failure"
+    assert run["error"]["type"] == "django.core.management.base.CommandError"
+    assert run["lasuite"]["details"]["objects"]["available"] == 1
+    assert run["lasuite"]["details"]["objects"]["failed"] == 1
+    failed, succeeded = find_events(events, "storage.object.reconcile")
+    assert failed["error"] == {"type": "ClientError"}
+    assert failed["entity"]["target"]["id"] == str(denied.pk)
+    assert succeeded["entity"]["target"]["id"] == str(present.pk)
     assert dict(objects.values_list("pk", "state")) == {
         denied.pk: "pending",
         present.pk: "available",
