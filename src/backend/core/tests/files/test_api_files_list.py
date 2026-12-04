@@ -16,6 +16,7 @@ from django.utils.dateparse import parse_datetime
 import pytest
 from faker import Faker
 from freezegun import freeze_time
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -84,7 +85,18 @@ def test_api_files_list_format(settings):
         creator=user,
     )
 
-    response = client.get("/api/v1.0/files/")
+    with capture_audit() as events:
+        response = client.get("/api/v1.0/files/")
+
+    [event] = find_events(events, "file.list")
+    assert event["lasuite"]["details"]["files"] == [
+        {
+            "id": str(file.id),
+            "filename": file.filename,
+            "size": None,
+            "mimetype": file.mimetype,
+        }
+    ]
 
     assert response.status_code == 200
     content = response.json()

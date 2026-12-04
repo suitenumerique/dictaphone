@@ -12,6 +12,7 @@ from django.utils import timezone
 
 import pytest
 from freezegun import freeze_time
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -47,16 +48,20 @@ def test_api_files_create_authenticated_success(legacy_payload):
     client = APIClient()
     client.force_login(user)
 
-    response = client.post(
-        "/api/v1.0/files/",
-        {
-            "title": "my file",
-            "filename": "my_file.ogg",
-            "duration_seconds": 1,
-            **legacy_payload,
-        },
-        format="json",
-    )
+    with capture_audit() as events:
+        response = client.post(
+            "/api/v1.0/files/",
+            {
+                "title": "my file",
+                "filename": "my_file.ogg",
+                "duration_seconds": 1,
+                **legacy_payload,
+            },
+            format="json",
+        )
+    [event] = find_events(events, "file.upload.authorize")
+    assert event["event"]["outcome"] == "success"
+    assert event["entity"]["target"]["id"] == response.json()["id"]
 
     assert response.status_code == 201, response.json()
     file = File.objects.get()

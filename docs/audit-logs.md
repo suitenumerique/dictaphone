@@ -5,7 +5,10 @@ The Django backend (web and Celery) emits structured JSON audit events to standa
 
 Web and mobile actions are audited at the backend when they make a request.
 Browser or app actions on already-loaded data, such as copying to the
-clipboard, are outside this audit trail.
+clipboard, are outside this audit trail. Upload policies and download
+redirects record authorization. Evidence of bytes transferred directly to or
+from object storage comes from the proxy or storage provider serving that
+request.
 
 ## Reading an event
 
@@ -17,7 +20,9 @@ clipboard, are outside this audit trail.
   `event.reason`, a safe error code or type in `error.message` or `error.type`,
   and operation-specific fields under `lasuite.details`. `event.duration`,
   when present, is elapsed nanoseconds. Request events use automatic timing.
-- **Actor.** When an account is known, look for `user.id`
+- **File and actor.** File-scoped events carry the file UUID in
+  `entity.target.id` and available file metadata in `entity.target.raw`
+  (`filename`, `size`, `mimetype`). When an account is known, look for `user.id`
   and the OIDC subject in `lasuite.actor.sub`. Set
   `AUDIT_LOG_PERSONAL_DATA=true` to include account email and full name where
   available.
@@ -71,3 +76,116 @@ Token values, authorization codes, and PKCE verifiers are excluded.
 
 Password sign-in records `lasuite.auth.method = password` on `user.login`.
 Admin logout records `session`.
+
+### Files
+
+| Action | When it is emitted | Success | Failure or denial |
+| --- | --- | --- | --- |
+| `file.list` | `GET /files/` lists files. | `success` (`200`). The `files` detail contains the ID, filename, size, and MIME type of each file in the response page. | `denied` or `failure` follows the API response status. |
+| `file.upload.authorize` | `POST /files/` requests a pending file and upload policy. | `success` (`201`) when the API issues an upload policy. The policy itself is excluded. | `denied` or `failure` follows the API response status. |
+| `file.upload.inspect` | Upload finalization copies the stored object and inspects its size and MIME type. | `success` records the observed file metadata before upload restrictions are applied. | No failure event. Use `file.upload.finalize` to see whether finalization was accepted. |
+| `file.upload.finalize` | `POST /files/{id}/upload-ended/` attempts to finalize the upload. | `success` (`200`) when the backend marks the file ready and starts the audio extraction workflow. | `denied` for authorization or quota rejection. `failure` for an invalid upload state, missing temporary upload, rejected file, or other error. Size and type rejections use `error.message` values `file_size_exceeded` and `file_type_not_allowed`. |
+| `file.rename` | A file update changes the displayed title. | `success` with the old and new titles in `filename.from` and `filename.to` under `lasuite.details`. | No failure event. Updates that leave the title unchanged emit no rename event. |
+| `file.soft_delete` | `DELETE /files/{id}/` requests that a file be moved to the trash. | `success` (`204`) when the backend moves the file to the trash. | `denied` or `failure` follows the API response status. |
+| `file.hard_delete` | `DELETE /files/{id}/hard-delete/` requests permanent deletion. | `success` (`204`) when the backend marks the file for permanent deletion and queues storage cleanup. | `denied` or `failure` follows the API response status. |
+| `file.restore` | `POST /files/{id}/restore/` requests that a file be taken out of the trash. | `success` (`200`) when the backend restores the file. | `denied` or `failure` follows the API response status. |
+| `file.media.authorize` | The media proxy calls `GET /files/media-auth/` to authorize playback or download, including byte-range requests. | `success` (`200` for the authorization subrequest) with the original media path and original `GET` or `HEAD` when supplied. | `denied` or `failure` follows the authorization response status. These events use the authorization endpoint path. |
+
+#### Example of a rejected upload
+
+In the local upload rejection test, `file.upload.inspect` succeeded and
+recorded that the 8-byte `my_file.txt` was `text/plain`. The MIME type was
+outside the configured allowlist, so the same `upload-ended` request returned
+HTTP `400` and emitted the `file.upload.finalize` failure below.
+
+```json
+{
+  "@timestamp": "2026-12-03T17:38:53.978+00:00",
+  "ecs": {
+    "version": "9.5.0"
+  },
+  "data_stream": {
+    "type": "logs",
+    "dataset": "dictaphone_backend.audit",
+    "namespace": "default"
+  },
+  "service": {
+    "name": "dictaphone-backend",
+    "environment": "test",
+    "version": "0.18.9",
+    "node": {
+      "name": "6db6d283af98",
+      "roles": [
+        "web"
+      ]
+    }
+  },
+  "event": {
+    "kind": "event",
+    "id": "96822616-8802-48f7-ab1c-6c97c74aff6b",
+    "action": "file.upload.finalize",
+    "category": [
+      "api"
+    ],
+    "type": [
+      "info"
+    ],
+    "outcome": "failure",
+    "reason": "validation_error",
+    "dataset": "dictaphone_backend.audit"
+  },
+  "client": {
+    "ip": "127.0.0.1"
+  },
+  "source": {
+    "ip": "127.0.0.1"
+  },
+  "http": {
+    "request": {
+      "id": "6275899c-ce94-4b1e-9297-92d095f894d0",
+      "method": "POST"
+    },
+    "response": {
+      "status_code": 400
+    }
+  },
+  "url": {
+    "path": "/api/v1.0/files/800aef5b-5e3e-4073-8ec5-5786343bd45e/upload-ended/"
+  },
+  "user": {
+    "id": "870f402d-e411-4028-9248-72a367776498",
+    "domain": "example.net"
+  },
+  "organization": {
+    "id": "example.net"
+  },
+  "entity": {
+    "target": {
+      "id": "800aef5b-5e3e-4073-8ec5-5786343bd45e",
+      "sub_type": "file",
+      "raw": {
+        "filename": "my_file.txt",
+        "size": 8,
+        "mimetype": "text/plain"
+      }
+    }
+  },
+  "lasuite": {
+    "actor": {
+      "type": "user",
+      "sub": "user0"
+    },
+    "auth": {
+      "method": "session"
+    },
+    "outcome": "failure"
+  },
+  "error": {
+    "message": "file_type_not_allowed"
+  },
+  "log": {
+    "level": "warning",
+    "logger": "audit"
+  }
+}
+```
