@@ -2,6 +2,7 @@
 # pylint: disable=too-many-lines
 
 import re
+from dataclasses import replace
 from logging import getLogger
 from urllib.parse import unquote, urljoin, urlparse
 
@@ -15,6 +16,7 @@ from django.utils.translation import gettext_lazy as _
 
 from botocore.exceptions import ClientError
 from django_filters import rest_framework as django_filters
+from lasuite.future.logging import audit
 from pydantic import ValidationError
 from requests import RequestException
 from rest_framework import (
@@ -39,6 +41,7 @@ from core import analytics, models, utils, webhook_models
 from core.api.filters import ListFileFilter
 from core.api.parsers import BoundedWebhookJSONParser, BoundedWebhookMultiPartParser
 from core.audio_jobs import start_audio_extraction
+from core.auditing import FileAuditMixin, file_target
 from core.authentication.webhooks import AiWebhookAuthentication
 from core.configuration import filter_files_by_policy_cutoff, get_bucket_configurations
 from core.object_storage import observe_object
@@ -210,6 +213,7 @@ class UserViewSet(
 
 # pylint: disable=too-many-public-methods
 class FileViewSet(
+    FileAuditMixin,
     SerializerPerActionMixin,
     mixins.CreateModelMixin,
     mixins.DestroyModelMixin,
@@ -253,6 +257,12 @@ class FileViewSet(
     ### Notes:
     - Implements soft delete logic to retain file
     """
+
+    audit_actions = {
+        "create": "file.upload.authorize",
+        "list": "file.list",
+        "destroy": "file.soft_delete",
+    }
 
     ordering = ["-created_at"]
     ordering_fields = ["created_at", "updated_at", "title"]
@@ -318,6 +328,17 @@ class FileViewSet(
             else "web"
         )
         analytics.capture_files_listed(user=request.user, client_source=client_source)
+        files = (
+            response.data
+            if isinstance(response.data, list)
+            else response.data["results"]
+        )
+        self.audit_details = {
+            "files": [
+                {key: item[key] for key in ("id", "filename", "size", "mimetype")}
+                for item in files
+            ]
+        }
         return response
 
     def get_response_for_queryset(self, queryset, context=None):
@@ -357,7 +378,19 @@ class FileViewSet(
                     _("You have reached the maximum number of files for this type.")
                 )
 
-        serializer.save(creator=self.request.user)
+        self.audit_target = serializer.save(creator=self.request.user)
+
+    def perform_update(self, serializer):
+        """Audit a change to the file's displayed name."""
+        old_title = serializer.instance.title
+        file = serializer.save()
+        if file.title != old_title:
+            audit.log(
+                "file.rename",
+                request=self.request,
+                target=file_target(file),
+                filename={"from": old_title, "to": file.title},
+            )
 
     def perform_destroy(self, instance):
         """Override to implement a soft delete instead of dumping the record in database."""
@@ -376,7 +409,12 @@ class FileViewSet(
             },
         )
 
-    @decorators.action(detail=True, methods=["post"], url_path="upload-ended")
+    @decorators.action(
+        detail=True,
+        methods=["post"],
+        url_path="upload-ended",
+        audit_action="file.upload.finalize",
+    )
     # pylint: disable=too-many-branches,too-many-statements
     def upload_ended(self, request, *args, **kwargs):  # noqa: PLR0912, PLR0915
         """
@@ -496,6 +534,10 @@ class FileViewSet(
                 )
                 mimetype = head_response["ContentType"]
 
+            self.audit_target = file_target(file)
+            self.audit_target["raw"].update(size=file_size, mimetype=mimetype)
+            audit.log("file.upload.inspect", request=request, target=self.audit_target)
+
             if settings.FILE_UPLOAD_APPLY_RESTRICTIONS:
                 if file_size > settings.FILE_UPLOAD_MAX_SIZE:
                     logger.info(
@@ -522,6 +564,9 @@ class FileViewSet(
                         )
 
             if validation_error is not None:
+                self.audit_details = {
+                    "validation_error": validation_error.get_codes()[0]
+                }
                 self._complete_file_deletion(file)
             else:
                 file.upload_state = models.FileUploadStateChoices.READY
@@ -579,7 +624,12 @@ class FileViewSet(
 
         return drf_response.Response(serializer.data, status=drf_status.HTTP_200_OK)
 
-    @decorators.action(detail=True, methods=["delete"], url_path="hard-delete")
+    @decorators.action(
+        detail=True,
+        methods=["delete"],
+        url_path="hard-delete",
+        audit_action="file.hard_delete",
+    )
     def hard_delete(self, request, *args, **kwargs):
         """
         Hard delete a file.
@@ -592,6 +642,7 @@ class FileViewSet(
     @decorators.action(
         detail=True,
         methods=["post"],
+        audit_action="file.restore",
     )
     def restore(self, request, *args, **kwargs):
         """
@@ -720,7 +771,12 @@ class FileViewSet(
         )
         return obj, file
 
-    @decorators.action(detail=False, methods=["get"], url_path="media-auth")
+    @decorators.action(
+        detail=False,
+        methods=["get"],
+        url_path="media-auth",
+        audit_action="file.media.authorize",
+    )
     def media_auth(self, request, *args, **kwargs):
         """
         This view is used by an Nginx subrequest to control access to a file's
@@ -738,12 +794,29 @@ class FileViewSet(
             raise drf_exceptions.PermissionDenied()
 
         # Generate S3 authorization headers using the extracted URL parameters
-        request = utils.generate_s3_authorization_headers(obj)
+        authorization = utils.generate_s3_authorization_headers(obj)
+        # The mixin captures refusals. Log success here to use the original
+        # media request's path and method.
+        self.audit_skip = True
+        original_path = urlparse(request.META["HTTP_X_ORIGINAL_URL"]).path
+        context = audit.RequestContext.from_request(request)
+        method = request.headers.get("X-Original-Method")
+        if method in {"GET", "HEAD"}:
+            context = replace(context, method=method)
+        audit.log(
+            "file.media.authorize",
+            request=replace(context, path=original_path),
+            target=file_target(file),
+            status_code=200,
+        )
 
-        return drf_response.Response("authorized", headers=request.headers, status=200)
+        return drf_response.Response(
+            "authorized", headers=authorization.headers, status=200
+        )
 
 
 class AiJobViewSet(
+    FileAuditMixin,
     mixins.RetrieveModelMixin,
     viewsets.GenericViewSet,
 ):

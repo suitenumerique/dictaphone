@@ -13,6 +13,7 @@ from django.utils import timezone
 import pytest
 import requests
 from freezegun import freeze_time
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework.test import APIClient
 
 from core import factories, models
@@ -27,9 +28,10 @@ def test_media_auth_refuses_untracked_key_for_authorized_file():
     file = factories.FileFactory(update_upload_state="ready")
     client = APIClient()
     client.force_login(file.creator)
-    with mock.patch(
-        "core.api.viewsets.utils.generate_s3_authorization_headers"
-    ) as sign:
+    with (
+        mock.patch("core.api.viewsets.utils.generate_s3_authorization_headers") as sign,
+        capture_audit() as events,
+    ):
         response = client.get(
             "/api/v1.0/files/media-auth/",
             HTTP_X_ORIGINAL_URL=(
@@ -39,6 +41,9 @@ def test_media_auth_refuses_untracked_key_for_authorized_file():
         )
     assert response.status_code == 403
     sign.assert_not_called()
+    [authorization] = find_events(events, "file.media.authorize")
+    assert authorization["lasuite"]["outcome"] == "denied"
+    assert authorization["url"]["path"] == "/api/v1.0/files/media-auth/"
 
 
 def test_media_auth_signs_persisted_key_after_filename_change():
@@ -322,3 +327,34 @@ def test_api_files_media_auth_rejects_unavailable_audio(lifecycle_state):
         )
     assert response.status_code == 403
     sign_headers.assert_not_called()
+
+
+@pytest.mark.parametrize("range_headers", [{}, {"Range": "bytes=1024-"}])
+def test_media_auth_audits_success(range_headers):
+    """Audit successful authorizations for full and partial media requests."""
+    file = factories.FileFactory(
+        update_upload_state=models.FileUploadStateChoices.READY
+    )
+    client = APIClient()
+    client.force_login(file.creator)
+    media_path = (
+        f"/media/{file.original_object.storage_bucket_name}/{file.original_object.key}"
+    )
+    media_url = f"http://localhost{media_path}"
+
+    with (
+        capture_audit() as events,
+        mock.patch("core.api.viewsets.utils.generate_s3_authorization_headers") as sign,
+    ):
+        sign.return_value.headers = {}
+        response = client.get(
+            "/api/v1.0/files/media-auth/",
+            HTTP_X_ORIGINAL_URL=media_url,
+            headers=range_headers,
+        )
+
+    assert response.status_code == 200
+    [authorization] = find_events(events, "file.media.authorize")
+    assert authorization["entity"]["target"]["id"] == str(file.id)
+    assert authorization["http"]["response"]["status_code"] == 200
+    assert authorization["url"]["path"] == media_path

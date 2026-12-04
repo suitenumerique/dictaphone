@@ -1,6 +1,7 @@
 """Test the file hard delete endpoint."""
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 from rest_framework.test import APIClient
 
 from core import factories, models
@@ -44,7 +45,11 @@ def test_api_files_hard_delete_authenticated_owner(django_capture_on_commit_call
     client.force_login(user)
 
     with django_capture_on_commit_callbacks(execute=True):
-        response = client.delete(f"/api/v1.0/files/{file.id!s}/hard-delete/")
+        with capture_audit() as events:
+            response = client.delete(f"/api/v1.0/files/{file.id!s}/hard-delete/")
+    [event] = find_events(events, "file.hard_delete")
+    assert event["event"]["outcome"] == "success"
+    assert event["entity"]["target"]["id"] == str(file.pk)
     assert response.status_code == 204
 
     assert not models.File.objects.filter(id=file.id).exists()
