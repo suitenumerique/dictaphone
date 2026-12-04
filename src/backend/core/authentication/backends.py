@@ -5,7 +5,9 @@ import re
 
 from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
+from django.db import transaction
 
+from lasuite.future.logging import audit
 from lasuite.oidc_login.backends import (
     OIDCAuthenticationBackend as LaSuiteOIDCAuthenticationBackend,
 )
@@ -64,17 +66,21 @@ class OIDCAuthenticationBackend(LaSuiteOIDCAuthenticationBackend):
     def create_user(self, claims):
         """Require access before signup; existing accounts bypass this branch."""
         if self.UserModel(**claims).is_restricted:
-            logger.info(
-                "OIDC registration restricted: sub=%s, siret=%s, email=%s, roles=%s",
-                claims.get("sub"),
-                claims.get("organization_siret"),
-                claims.get("email"),
-                claims.get("oidc_roles"),
-            )
             raise OIDCRegistrationRestricted(
                 "This identity is not allowed to register."
             )
-        return super().create_user(claims)
+        context = audit.request_context()
+        user = super().create_user(claims)
+        transaction.on_commit(
+            lambda: audit.log(
+                "user.registration",
+                request=context,
+                actor=user,
+                auth_method="oidc",
+            ),
+            robust=True,
+        )
+        return user
 
     def update_user_if_needed(self, user, claims):
         """Also persist revoked roles and cleared claims, ignored by the base backend."""
