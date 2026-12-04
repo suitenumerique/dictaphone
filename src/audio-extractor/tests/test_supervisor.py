@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import requests
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from audio_extractor.health import HealthState
 from audio_extractor.supervisor import _process_attempt, _run_child, _wait, supervise
@@ -59,13 +60,21 @@ def test_late_claim_is_drained_without_claiming_again(lifecycle, task):
     assert process.call_args.args[-1].draining
 
 
-def test_attempt_reserves_reporting_time_and_uses_server_lease(config, task):
-    task = task.model_copy(
+def test_attempt_reserves_reporting_time_and_uses_server_lease(config, validation_task):
+    config = config.model_copy(update={"mode": "validation"})
+    task = validation_task.model_copy(
         update={"expires_at": datetime.now(UTC) + timedelta(seconds=10)}
     )
     health = HealthState(10)
-    with patch("audio_extractor.supervisor._run_child", return_value=False) as child:
+    with (
+        patch("audio_extractor.supervisor._run_child", return_value=False) as child,
+        capture_audit() as audit_events,
+    ):
         _process_attempt(config, task, time.monotonic(), threading.Event(), health)
+    [event] = find_events(audit_events, "file.validate")
+    assert event["event"]["outcome"] == "failure"
+    assert event["error"]["message"] == "worker_crash"
+    assert event["lasuite"]["details"]["stage"] == "supervisor"
     assert child.call_count == 2
     processing_deadline = child.call_args_list[0].args[2]
     reporting_deadline = child.call_args_list[1].args[2]
@@ -74,15 +83,22 @@ def test_attempt_reserves_reporting_time_and_uses_server_lease(config, task):
     assert child.call_args_list[1].kwargs == {"failure": True}
 
 
-def test_expired_attempt_never_starts_child(config, task):
-    task = task.model_copy(
+def test_expired_attempt_never_starts_child(config, validation_task):
+    config = config.model_copy(update={"mode": "validation"})
+    task = validation_task.model_copy(
         update={"expires_at": datetime.now(UTC) - timedelta(seconds=1)}
     )
-    with patch("audio_extractor.supervisor._run_child") as child:
+    with (
+        patch("audio_extractor.supervisor._run_child") as child,
+        capture_audit() as audit_events,
+    ):
         _process_attempt(
             config, task, time.monotonic(), threading.Event(), HealthState(10)
         )
     child.assert_not_called()
+    [event] = find_events(audit_events, "file.validate")
+    assert event["event"]["outcome"] == "failure"
+    assert event["error"]["message"] == "timeout"
 
 
 def test_child_deadline_kills_descendants(config, task, tmp_path):

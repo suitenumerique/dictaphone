@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 import requests
 
 from audio_extractor.api_models import TranscodingJob, ValidationJob
+from audio_extractor.auditing import log_audio_job
 from audio_extractor.health import HealthServer, HealthState
 from audio_extractor.http_client import close_session, configure_session, get_session
 from audio_extractor.settings import Settings
@@ -77,6 +78,7 @@ def _wait(seconds, stop, health):
 
 
 def _process_attempt(config, job, claimed_at, stop, health):
+    attempt_started_at_ns = time.monotonic_ns()
     budget = config.job_timeout_seconds - (time.monotonic() - claimed_at)
     budget = min(budget, (job.expires_at - datetime.now(UTC)).total_seconds())
     deadline = time.monotonic() + max(0, budget)
@@ -96,6 +98,16 @@ def _process_attempt(config, job, claimed_at, stop, health):
                 config.mode,
                 job.id,
                 "completed" if completed else "did not complete",
+            )
+        if not completed and not stop.is_set():
+            failure = (
+                "timeout" if time.monotonic() >= deadline - reserve else "worker_crash"
+            )
+            log_audio_job(
+                job,
+                failure=failure,
+                stage="supervisor",
+                duration=time.monotonic_ns() - attempt_started_at_ns,
             )
         if not completed and not stop.is_set() and time.monotonic() < deadline:
             LOGGER.warning(
