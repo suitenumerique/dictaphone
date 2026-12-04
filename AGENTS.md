@@ -32,6 +32,16 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 - Fix failures and rerun the checks. Targeted tests do not replace these checks.
 - If a check cannot run, report the blocker and which checks remain unverified.
 
+## Audit logging
+
+- Keep [docs/audit-logs.md](docs/audit-logs.md) in sync when adding,
+  removing, or changing audit events. Update the table for the affected
+  component with emission conditions, outcomes, and diagnostic fields.
+- Log the operation the component can verify. Distinguish authorization or
+  acceptance from a transfer or a committed state change. Use stable IDs and
+  safe diagnostic codes. Do not copy credentials, signed URLs, request bodies,
+  or content into audit events.
+
 ## Git conventions
 
 ```text
