@@ -6,6 +6,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.middleware.csrf import get_token
 from django.shortcuts import redirect, render
+from django.views.decorators.cache import never_cache
 
 from rest_framework import exceptions as drf_exceptions
 from rest_framework import views as drf_views
@@ -39,6 +40,7 @@ def exception_handler(exc, context):
 
 
 # pylint: disable=unused-argument
+@never_cache
 @api_view(["GET"])
 def get_app_configuration(request):
     """Returns the configuration dict as configured in settings."""
@@ -65,8 +67,6 @@ def get_app_configuration(request):
             "file_auto_hard_delete_after_days": profile.file_auto_hard_delete_after_days,
             "original_file_data_delete_after_days": profile.original_file_data_delete_after_days,
         },
-        "docs_integration_enabled": settings.DOCS_INTEGRATION_ENABLED,
-        "docs_integration_supports_synchroneous_calls": settings.DOCS_INTEGRATION_ENABLED,
         "mobile_app": {
             "ios_download_link": settings.MOBILE_APP_IOS_DOWNLOAD_LINK,
             "android_download_link": settings.MOBILE_APP_ANDROID_DOWNLOAD_LINK,
@@ -77,6 +77,16 @@ def get_app_configuration(request):
         },
     }
     config.update(settings.FRONTEND_CONFIGURATION)
+    config.update(
+        docs_integration_enabled=profile.docs_integration_enabled,
+        # Released mobile clients use this key to decide whether to offer creation.
+        docs_integration_supports_synchroneous_calls=profile.docs_integration_enabled,
+        transcript_action=(
+            profile.transcript_action.model_dump(mode="json")
+            if request.user.is_authenticated and profile.transcript_action
+            else None
+        ),
+    )
     return Response(config)
 
 

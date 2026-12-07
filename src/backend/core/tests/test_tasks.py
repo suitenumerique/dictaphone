@@ -470,12 +470,13 @@ def test_task_store_transcript_and_call_summary_success(
 
 
 @pytest.mark.parametrize(
-    ("auto_create_in_docs", "send_notification_email"),
+    ("auto_create_in_docs", "send_notification_email", "docs_integration_enabled"),
     [
-        (False, False),
-        (False, True),
-        (True, False),
-        (True, True),
+        (False, False, True),
+        (False, True, True),
+        (True, False, True),
+        (True, True, True),
+        (False, True, False),
     ],
 )
 @patch("core.tasks.file.send_transcription_ready_email.apply_async")
@@ -490,12 +491,14 @@ def test_task_store_empty_transcript_without_calling_summary(  # noqa: PLR0913,P
     settings,
     auto_create_in_docs,
     send_notification_email,
+    docs_integration_enabled,
 ):
     """A no-audio transcript should honor the Docs and email policy options."""
     settings.DATA_POLICY_CONFIGURATIONS = {
         "default": {
             "default": True,
             "auto_create_in_docs": auto_create_in_docs,
+            "docs_integration_enabled": docs_integration_enabled,
             "send_notification_email": send_notification_email,
         }
     }

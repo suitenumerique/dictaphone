@@ -15,6 +15,37 @@ from core.tasks.file import DocumentCreationAlreadyInProgress
 pytestmark = pytest.mark.django_db
 
 
+@pytest.mark.parametrize(
+    ("action", "docs_app_id"),
+    [("open-in-docs", "existing-doc-id"), ("create-in-docs", None)],
+)
+def test_docs_actions_are_forbidden_for_disabled_profile(settings, action, docs_app_id):
+    """Direct API requests cannot bypass a tenant's Docs setting."""
+    settings.DOCS_INTEGRATION_ENABLED = True
+    settings.DATA_POLICY_CONFIGURATIONS = {
+        "default": {"default": True},
+        "partner": {
+            "domains": ["partner.example"],
+            "docs_integration_enabled": False,
+        },
+    }
+    user = factories.UserFactory(email="person@partner.example")
+    job = factories.AiFileJobFactory(
+        file__creator=user,
+        type=AiJobTypeChoices.TRANSCRIPT,
+        status=AiJobStatusChoices.SUCCESS,
+        docs_app_id=docs_app_id,
+    )
+    client = APIClient()
+    client.force_login(user)
+
+    with patch("core.api.viewsets.create_document_in_docs") as create_document:
+        response = client.post(f"/api/v1.0/ai-jobs/{job.id}/{action}/")
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    create_document.assert_not_called()
+
+
 def test_api_ai_jobs_open_in_docs_anonymous_not_allowed():
     """Anonymous users should not be allowed to open docs integration."""
     ai_job = factories.AiFileJobFactory(status=AiJobStatusChoices.SUCCESS)

@@ -56,6 +56,10 @@ def test_frontend_configuration_exposes_base_settings(settings):
 
 def test_frontend_configuration_uses_authenticated_user_domain_profile(settings):
     """The frontend receives the policy selected for the logged-in user's domain."""
+    settings.DOCS_INTEGRATION_ENABLED = True
+    settings.FRONTEND_CONFIGURATION = {
+        "docs_integration_supports_synchroneous_calls": True
+    }
     settings.DATA_POLICY_CONFIGURATIONS = {
         "default": {"default": True},
         "partner": {
@@ -63,7 +67,15 @@ def test_frontend_configuration_uses_authenticated_user_domain_profile(settings)
             "bucket": "default",
             "file_auto_hard_delete_after_days": 90,
             "original_file_data_delete_after_days": 14,
+            "docs_integration_enabled": False,
+            "transcript_action": {
+                "url": "https://editor.example/new",
+                "logo_url": "https://editor.example/logo.png",
+                "label": "Copy and open in Editor",
+                "translations": {"fr_FR": "Copier et ouvrir dans Editor"},
+            },
         },
+        "docs": {"domains": ["docs.example"], "docs_integration_enabled": True},
     }
     client = Client()
     client.force_login(UserFactory(email="person@partner.example"))
@@ -71,11 +83,30 @@ def test_frontend_configuration_uses_authenticated_user_domain_profile(settings)
     response = client.get("/api/v1.0/config/")
 
     assert response.status_code == 200
-    assert response.json()["data_policy"] == {
+    config = response.json()
+    assert config["data_policy"] == {
         "is_relative_to_user": True,
         "file_auto_hard_delete_after_days": 90,
         "original_file_data_delete_after_days": 14,
     }
+    assert config["docs_integration_enabled"] is False
+    assert config["docs_integration_supports_synchroneous_calls"] is False
+    assert config["transcript_action"] == {
+        "url": "https://editor.example/new",
+        "logo_url": "https://editor.example/logo.png",
+        "label": "Copy and open in Editor",
+        "translations": {"fr-fr": "Copier et ouvrir dans Editor"},
+    }
+
+    client.force_login(UserFactory(email="person@other.example"))
+    other_config = client.get("/api/v1.0/config/").json()
+    assert other_config["docs_integration_enabled"] is True
+    assert other_config["transcript_action"] is None
+
+    client.force_login(UserFactory(email="person@docs.example"))
+    docs_config = client.get("/api/v1.0/config/").json()
+    assert docs_config["docs_integration_enabled"] is True
+    assert docs_config["docs_integration_supports_synchroneous_calls"] is True
 
 
 def test_frontend_configuration_exposes_file_upload_settings(settings):

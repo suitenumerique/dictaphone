@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from functools import lru_cache
 from os import environ
 from types import MappingProxyType
-from typing import Any, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 from django.conf import settings
 from django.db.models import Model, QuerySet
@@ -19,8 +19,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    HttpUrl,
     RootModel,
     SecretStr,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -131,6 +133,39 @@ class BucketConfigurations(RootModel[dict[str, BucketConfiguration]]):
         return self.root
 
 
+class TranscriptActionConfiguration(BaseModel):
+    """Public URLs and localized copy-and-open labels for a transcript action."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    url: HttpUrl
+    logo_url: HttpUrl
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    translations: dict[
+        str, Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    ] = Field(default_factory=dict)
+
+    @field_validator("url", "logo_url")
+    @classmethod
+    def reject_credentials(cls, url: HttpUrl) -> HttpUrl:
+        """These URLs are sent to clients and must not contain credentials."""
+        if url.username is not None or url.password is not None:
+            raise ValueError("Transcript action URLs cannot contain credentials")
+        return url
+
+    @field_validator("translations")
+    @classmethod
+    def normalize_locales(cls, translations: dict[str, str]) -> dict[str, str]:
+        """Normalize translation keys for locale lookup on both clients."""
+        normalized = {
+            locale.replace("_", "-").lower(): label
+            for locale, label in translations.items()
+        }
+        if len(normalized) != len(translations):
+            raise ValueError("Transcript action translations contain duplicate locales")
+        return normalized
+
+
 class DataPolicyConfiguration(BaseModel):
     """Raw, partially specified configuration for one data policy."""
 
@@ -140,7 +175,11 @@ class DataPolicyConfiguration(BaseModel):
     domains: tuple[str, ...] = Field(default_factory=tuple)
     emails: tuple[str, ...] = Field(default_factory=tuple)
     bucket: str = "default"
-    auto_create_in_docs: bool = True
+    docs_integration_enabled: bool | None = None
+    auto_create_in_docs: bool = Field(
+        default_factory=lambda profile: profile["docs_integration_enabled"] is not False
+    )
+    transcript_action: TranscriptActionConfiguration | None = None
     send_notification_email: bool = False
     trashbin_cutoff_days: int | None = Field(default=None, ge=0)
     purge_grace_days: int | None = Field(default=None, ge=0)
@@ -170,6 +209,15 @@ class DataPolicyConfiguration(BaseModel):
         if len(normalized) != len(set(normalized)):
             raise ValueError("A profile cannot contain duplicate email addresses")
         return normalized
+
+    @model_validator(mode="after")
+    def validate_docs_actions(self) -> "DataPolicyConfiguration":
+        """Reject explicit automatic creation for a profile that disables Docs."""
+        if self.docs_integration_enabled is False and self.auto_create_in_docs:
+            raise ValueError(
+                "auto_create_in_docs must be false when docs_integration_enabled is false"
+            )
+        return self
 
 
 class DataPolicyConfigurations(RootModel[dict[str, DataPolicyConfiguration]]):
@@ -243,6 +291,8 @@ class ResolvedDomainProfile(BaseModel):
     bucket: str
     storage_bucket_name: str
     auto_create_in_docs: bool
+    docs_integration_enabled: bool
+    transcript_action: TranscriptActionConfiguration | None
     send_notification_email: bool
     trashbin_cutoff_days: int = Field(ge=0)
     purge_grace_days: int = Field(ge=0)
@@ -319,6 +369,7 @@ class ConfigurationDefaults:
     original_file_data_delete_after_grace_period_days: int
     file_auto_hard_delete_after_days: int
     file_auto_hard_delete_after_grace_period_days: int
+    docs_integration_enabled: bool
 
     @classmethod
     def from_settings(cls, settings_obj) -> "ConfigurationDefaults":
@@ -336,6 +387,7 @@ class ConfigurationDefaults:
             file_auto_hard_delete_after_grace_period_days=(
                 settings_obj.FILE_AUTO_HARD_DELETE_AFTER_GRACE_PERIOD_DAYS
             ),
+            docs_integration_enabled=settings_obj.DOCS_INTEGRATION_ENABLED,
         )
 
 
@@ -403,12 +455,30 @@ def _resolve_profile(
     defaults: ConfigurationDefaults,
     buckets: dict[str, ResolvedBucketConfiguration],
 ) -> ResolvedDomainProfile:
-    """Complete one raw profile from global defaults."""
+    """Resolve a profile and reject settings that conflict with global configuration."""
     if profile.bucket not in buckets:
         raise ValueError(
             f"Data policy {name!r} references unknown bucket {profile.bucket!r}"
         )
-    values = profile.model_dump(exclude={"default", "domains", "bucket"})
+    docs_integration_enabled = profile.docs_integration_enabled
+    if docs_integration_enabled is None:
+        docs_integration_enabled = defaults.docs_integration_enabled
+    elif docs_integration_enabled and not defaults.docs_integration_enabled:
+        raise ValueError(
+            f"Data policy {name!r} cannot set docs_integration_enabled to true "
+            "when DOCS_INTEGRATION_ENABLED is false"
+        )
+
+    values = profile.model_dump(
+        exclude={
+            "default",
+            "domains",
+            "bucket",
+            "transcript_action",
+            "docs_integration_enabled",
+            "auto_create_in_docs",
+        }
+    )
     bucket = buckets[profile.bucket]
     return ResolvedDomainProfile(
         name=name,
@@ -416,6 +486,9 @@ def _resolve_profile(
         domains=tuple(profile.domains),
         bucket=profile.bucket,
         storage_bucket_name=bucket.storage_bucket_name,
+        transcript_action=profile.transcript_action,
+        docs_integration_enabled=docs_integration_enabled,
+        auto_create_in_docs=docs_integration_enabled and profile.auto_create_in_docs,
         **{
             key: value if value is not None else getattr(defaults, key)
             for key, value in values.items()

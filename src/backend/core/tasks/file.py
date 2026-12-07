@@ -535,6 +535,10 @@ def create_document_in_docs(ai_job_id):
         logger.info("Document already exists in Docs for file %s", ai_job.file.id)
         return
 
+    # A worker may receive a job that was queued before Docs was disabled.
+    if not get_profile_for_email(ai_job.file.creator.email).docs_integration_enabled:
+        return
+
     claimed = AiFileJob.objects.filter(
         pk=ai_job.pk,
         docs_app_id__isnull=True,

@@ -40,7 +40,11 @@ from core.api.filters import ListFileFilter
 from core.api.parsers import BoundedWebhookJSONParser, BoundedWebhookMultiPartParser
 from core.audio_jobs import start_audio_extraction
 from core.authentication.webhooks import AiWebhookAuthentication
-from core.configuration import filter_files_by_policy_cutoff, get_bucket_configurations
+from core.configuration import (
+    filter_files_by_policy_cutoff,
+    get_bucket_configurations,
+    get_profile_for_email,
+)
 from core.object_storage import observe_object
 from core.payloads import PayloadLimitExceeded, read_stored_result
 from core.storage import get_storage_bucket_name, get_storage_for_object
@@ -846,12 +850,22 @@ class AiJobViewSet(
             content_type="application/json",
         )
 
+    def _get_docs_job(self):
+        """Return the owner's job if their current profile allows Docs actions."""
+        ai_job = self.get_object()
+        if not get_profile_for_email(self.request.user.email).docs_integration_enabled:
+            raise drf_exceptions.PermissionDenied(
+                "Docs actions are disabled for this account.",
+                code="docs_actions_disabled",
+            )
+        return ai_job
+
     @decorators.action(detail=True, methods=["post"], url_path="open-in-docs")
     def open_in_docs(self, request, *args, **kwargs):
         """
         Tries to open the related document in the docs app.
         """
-        ai_job = self.get_object()
+        ai_job = self._get_docs_job()
         if ai_job.status != AiJobStatusChoices.SUCCESS:
             raise drf_exceptions.ValidationError(
                 {"status": "AI job is not completed yet."},
@@ -871,7 +885,7 @@ class AiJobViewSet(
     @decorators.action(detail=True, methods=["post"], url_path="create-in-docs")
     def create_in_docs(self, request, *args, **kwargs):
         """Create the transcript document in Docs synchronously."""
-        ai_job = self.get_object()
+        ai_job = self._get_docs_job()
         if ai_job.type != AiJobTypeChoices.TRANSCRIPT:
             raise drf_exceptions.ValidationError(
                 {"type": "Only transcript jobs can create a Docs document."},

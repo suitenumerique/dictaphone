@@ -224,6 +224,42 @@ def test_data_policy_notification_and_docs_options_are_configurable(settings):
     assert profile.send_notification_email is True
 
 
+def test_disabling_docs_rejects_explicit_automatic_creation():
+    """Conflicting Docs settings fail validation when loading the profiles."""
+    with pytest.raises(ValidationError, match="auto_create_in_docs must be false"):
+        DataPolicyConfiguration(
+            docs_integration_enabled=False, auto_create_in_docs=True
+        )
+
+
+def test_inherited_docs_disable_also_disables_automatic_creation(settings):
+    """Resolved profiles use the global Docs setting when no override is given."""
+    settings.DOCS_INTEGRATION_ENABLED = False
+
+    profile = get_profile_for_email("user@example.com")
+
+    assert profile.docs_integration_enabled is False
+    assert profile.auto_create_in_docs is False
+
+
+def test_profile_cannot_enable_globally_disabled_docs(settings):
+    """Reject the conflicting profile before resolving configuration for any user."""
+    settings.DOCS_INTEGRATION_ENABLED = False
+    settings.DATA_POLICY_CONFIGURATIONS = {
+        "default": {"default": True},
+        "partner": {
+            "domains": ["partner.example"],
+            "docs_integration_enabled": True,
+        },
+    }
+
+    with pytest.raises(
+        ValueError,
+        match="Data policy 'partner'.*when DOCS_INTEGRATION_ENABLED is false",
+    ):
+        get_profiles()
+
+
 def test_runtime_configuration_is_resolved_once(settings):
     """Repeated lookups reuse the resolved configuration registry."""
     settings.DATA_POLICY_CONFIGURATIONS = _profiles()

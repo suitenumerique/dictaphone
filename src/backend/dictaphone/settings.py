@@ -378,7 +378,7 @@ class Base(Configuration):
         environ_prefix=None,
     )
 
-    # Docs integration
+    # Global switch and default for profiles that omit docs_integration_enabled.
     DOCS_INTEGRATION_ENABLED = values.BooleanValue(
         default=False, environ_name="DOCS_INTEGRATION_ENABLED", environ_prefix=None
     )
@@ -1162,6 +1162,8 @@ class Test(Base):
 
     # Compose enables the local role gate; access-policy tests opt in explicitly.
     OIDC_ALLOWED_ROLES = []
+
+    DOCS_INTEGRATION_ENABLED = True
 
     LOGGING = JsonDictValue(
         {
