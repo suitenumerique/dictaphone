@@ -161,6 +161,7 @@
     "segmentSeekAriaLabel": "Aller à {{timestamp}} ({{speaker}})",
     "noSpeaker": "Intervenant inconnu",
     "openInDocsCta": "Ouvrir dans Docs",
+    "openExternalError": "Transcription copiée. Impossible d’ouvrir le site de destination.",
     "createInDocsError": "Impossible de créer le document Docs pour le moment. Veuillez réessayer.",
     "openInDocsError": "Impossible d'ouvrir le document Docs pour le moment. Veuillez réessayer.",
     "copySuccess": "Transcript copié dans le presse-papiers",

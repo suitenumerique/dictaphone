@@ -47,6 +47,7 @@ import {
 } from '@/features/ai-jobs/api/types.ts'
 import { useLocation } from 'wouter'
 import { useConfig } from '@/api/useConfig'
+import { useTranscriptAction } from '@/features/recordings/hooks/useTranscriptAction'
 import {
   buildTranscriptMarkdown,
   buildTranscriptSrt,
@@ -88,15 +89,17 @@ export function FileActionMenu({
   file,
   largeTrigger = false,
   showCopyText = true,
-  showOpenInDocs = true,
+  showTranscriptAction = true,
 }: {
   file: ApiFileItem
   largeTrigger?: boolean
   showCopyText?: boolean
-  showOpenInDocs?: boolean
+  showTranscriptAction?: boolean
 }) {
   const { t } = useTranslation(['recordings', 'shared'])
   const { data: config } = useConfig()
+  const docsIntegrationEnabled = config?.docs_integration_enabled ?? false
+  const transcriptAction = useTranscriptAction()
   const queryClient = useQueryClient()
   const { isBlocked: retryBlocked } = useCooldown('transcriptionRetry')
   const { isBlocked: docsBlocked } = useCooldown('docsCreate')
@@ -243,8 +246,6 @@ export function FileActionMenu({
 
   const openInDocs = useOpenInDocsMutation()
   const createInDocs = useCreateInDocsMutation()
-  const supportsSynchronousDocsCreation =
-    config?.docs_integration_supports_synchroneous_calls ?? false
 
   const showCreateDocsError = useCallback(
     (error: unknown) => addErrorToast(error, t('transcript.createInDocsError')),
@@ -256,12 +257,10 @@ export function FileActionMenu({
   )
 
   const canOpenInDocs =
-    lastAiJobTranscript?.status === 'success' &&
-    (Boolean(lastAiJobTranscript.docs_app_id) ||
-      supportsSynchronousDocsCreation)
+    docsIntegrationEnabled && lastAiJobTranscript?.status === 'success'
 
   const handleOpenInDocs = useCallback(() => {
-    if (!lastAiJobTranscript?.id || lastAiJobTranscript.status !== 'success') {
+    if (!canOpenInDocs || !lastAiJobTranscript?.id) {
       return
     }
 
@@ -273,46 +272,47 @@ export function FileActionMenu({
       return
     }
 
-    if (supportsSynchronousDocsCreation) {
-      createInDocs.mutate(lastAiJobTranscript, {
-        onSuccess: (res) => window.open(res.doc_url, '_blank'),
-        onError: showCreateDocsError,
-      })
-    }
+    createInDocs.mutate(lastAiJobTranscript, {
+      onSuccess: (res) => window.open(res.doc_url, '_blank'),
+      onError: showCreateDocsError,
+    })
   }, [
+    canOpenInDocs,
     createInDocs,
     lastAiJobTranscript,
     openInDocs,
     showCreateDocsError,
     showOpenDocsError,
-    supportsSynchronousDocsCreation,
   ])
 
+  const loadTranscriptMarkdown = useCallback(async () => {
+    if (lastAiJobTranscript?.status !== 'success') {
+      throw new Error('Transcript is unavailable')
+    }
+
+    const transcript = await queryClient.fetchQuery(
+      transcriptQuery(lastAiJobTranscript.id)
+    )
+    const markdown = buildTranscriptMarkdown({
+      title: file.title,
+      transcriptSegments: buildTranscriptViewSegments(transcript),
+      speakerLabel: t('transcript.speaker'),
+    })
+    if (!markdown) {
+      throw new Error('Transcript is empty')
+    }
+    return markdown
+  }, [file.title, lastAiJobTranscript, queryClient, t])
+
   const handleCopyText = useCallback(() => {
-    if (lastAiJobTranscript?.status !== 'success' || isCopyingText) {
+    if (isCopyingText) {
       return
     }
 
     const copyTranscript = async () => {
       setIsCopyingText(true)
       try {
-        const transcript = await queryClient.fetchQuery(
-          transcriptQuery(lastAiJobTranscript.id)
-        )
-        const markdown = buildTranscriptMarkdown({
-          title: file.title,
-          transcriptSegments: buildTranscriptViewSegments(transcript),
-          speakerLabel: t('transcript.speaker'),
-        })
-
-        if (!markdown) {
-          addToast(
-            <ToasterItem type="error">{t('transcript.copyError')}</ToasterItem>
-          )
-          return
-        }
-
-        await navigator.clipboard.writeText(markdown)
+        await navigator.clipboard.writeText(await loadTranscriptMarkdown())
         setIsOpen(false)
         addToast(
           <ToasterItem type="info">{t('transcript.copySuccess')}</ToasterItem>
@@ -325,7 +325,7 @@ export function FileActionMenu({
     }
 
     void copyTranscript()
-  }, [file.title, isCopyingText, lastAiJobTranscript, queryClient, t])
+  }, [isCopyingText, loadTranscriptMarkdown, t])
 
   const exportFormats = useMemo(
     () => [
@@ -426,7 +426,28 @@ export function FileActionMenu({
 
   const menuItems = useMemo(() => {
     const out: DropdownMenuProps['options'] = []
-    if (showOpenInDocs) {
+    if (showTranscriptAction && transcriptAction) {
+      const isDisabled =
+        lastAiJobTranscript?.status !== 'success' ||
+        isCopyingText ||
+        resultBlocked
+      out.push({
+        label: transcriptAction.label,
+        icon: (
+          <>
+            <ArrowUpRight size="small" />
+            {transcriptAction.logo(isDisabled)}
+          </>
+        ),
+        callback: () => {
+          setIsCopyingText(true)
+          void transcriptAction
+            .run(loadTranscriptMarkdown())
+            .finally(() => setIsCopyingText(false))
+        },
+        isDisabled,
+      })
+    } else if (showTranscriptAction && docsIntegrationEnabled) {
       out.push({
         label: t('transcript.openInDocsCta'),
         icon: <ArrowUpRight size="small" />,
@@ -438,7 +459,7 @@ export function FileActionMenu({
           (!lastAiJobTranscript?.docs_app_id && docsBlocked),
       })
     }
-    if (showCopyText) {
+    if (showCopyText && !transcriptAction) {
       out.push({
         label: t('shared:actions.copyText'),
         icon: <Copy size="small" />,
@@ -567,7 +588,9 @@ export function FileActionMenu({
 
     return out
   }, [
-    showOpenInDocs,
+    showTranscriptAction,
+    transcriptAction,
+    docsIntegrationEnabled,
     showCopyText,
     retryBlocked,
     docsBlocked,
@@ -583,6 +606,7 @@ export function FileActionMenu({
     file.id,
     handleOpenInDocs,
     handleCopyText,
+    loadTranscriptMarkdown,
     openInDocs.isPending,
     createInDocs.isPending,
     isCopyingText,

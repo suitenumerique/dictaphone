@@ -160,6 +160,7 @@
     "segmentSeekAriaLabel": "Seek to {{timestamp}} ({{speaker}})",
     "noSpeaker": "Unknown speaker",
     "openInDocsCta": "Open in Docs",
+    "openExternalError": "Transcript copied. The destination could not be opened.",
     "createInDocsError": "Unable to create the Docs document right now. Please try again.",
     "openInDocsError": "Unable to open the Docs document right now. Please try again.",
     "copySuccess": "Transcript copied to clipboard",

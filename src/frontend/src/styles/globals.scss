@@ -42,6 +42,23 @@
   padding-right: var(--c--globals--spacings--xs);
 }
 
+.transcript-action-logo {
+  width: auto;
+  max-width: 16px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+// DropdownMenu accepts a string label and a single icon slot. Let the arrow and
+// logo participate in the menu row so the logo can sit after the label.
+.c__dropdown-menu-item__icon:has(> .transcript-action-logo) {
+  display: contents;
+
+  > .transcript-action-logo {
+    order: 1;
+  }
+}
+
 // Select component is broken in ui kit
 .c__select__menu__item--disabled {
   color: var(--c--globals--colors--gray-600);

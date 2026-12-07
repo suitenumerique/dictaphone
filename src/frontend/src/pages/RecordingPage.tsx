@@ -42,13 +42,14 @@ import {
   ToasterItem,
 } from '@/features/ui/components/toaster/Toaster.tsx'
 import { useConfig } from '@/api/useConfig'
+import { useTranscriptAction } from '@/features/recordings/hooks/useTranscriptAction'
 
 function OpenInDocsButton({
+  docsIntegrationEnabled,
   lastAiJobTranscript,
-  supportsSynchronousDocsCreation,
 }: {
+  docsIntegrationEnabled: boolean
   lastAiJobTranscript: ApiAiJob | null
-  supportsSynchronousDocsCreation: boolean
 }) {
   const { t } = useTranslation('recordings')
   const { isBlocked: docsBlocked } = useCooldown('docsCreate')
@@ -64,8 +65,11 @@ function OpenInDocsButton({
     [t]
   )
 
+  const canOpenInDocs =
+    docsIntegrationEnabled && lastAiJobTranscript?.status === 'success'
+
   const handleOpenInDocs = useCallback(() => {
-    if (!lastAiJobTranscript?.id || lastAiJobTranscript.status !== 'success') {
+    if (!canOpenInDocs || !lastAiJobTranscript?.id) {
       return
     }
 
@@ -77,26 +81,22 @@ function OpenInDocsButton({
       return
     }
 
-    if (supportsSynchronousDocsCreation) {
-      createInDocs.mutate(lastAiJobTranscript, {
-        onSuccess: (res) => window.open(res.doc_url, '_blank'),
-        onError: showCreateDocsError,
-      })
-    }
+    createInDocs.mutate(lastAiJobTranscript, {
+      onSuccess: (res) => window.open(res.doc_url, '_blank'),
+      onError: showCreateDocsError,
+    })
   }, [
+    canOpenInDocs,
     createInDocs,
     lastAiJobTranscript,
     openInDocs,
     showCreateDocsError,
     showOpenDocsError,
-    supportsSynchronousDocsCreation,
   ])
   const { isMobile } = useResponsive()
   const isDocsActionPending = openInDocs.isPending || createInDocs.isPending
-  const canOpenInDocs =
-    lastAiJobTranscript?.status === 'success' &&
-    (Boolean(lastAiJobTranscript.docs_app_id) ||
-      supportsSynchronousDocsCreation)
+
+  if (!docsIntegrationEnabled) return null
 
   return (
     <>
@@ -147,6 +147,7 @@ export default function RecordingPage({
   const recordingQ = useGetFile(recordingId)
   const recording = recordingQ.data
   const { data } = useConfig()
+  const transcriptAction = useTranscriptAction()
 
   const { lastAiJobTranscript } = useMemo(
     () => getMainAiJobs(recordingQ.data?.ai_jobs),
@@ -167,6 +168,9 @@ export default function RecordingPage({
       speakerLabel: t('transcript.speaker'),
     })
   }, [recording, transcriptSegments, t])
+  const isTranscriptCopyDisabled =
+    lastAiJobTranscript?.status !== 'success' || !transcriptMarkdown
+
   const handleCopy = useCallback(() => {
     navigator.clipboard
       .writeText(transcriptMarkdown!)
@@ -219,37 +223,51 @@ export default function RecordingPage({
             </Button>
 
             <div className="recording-page__actions-buttons__right">
-              {!isMobile && (
-                <>
+              {!isMobile &&
+                (transcriptAction ? (
                   <Button
-                    aria-label={t('shared:actions.copyText')}
                     size="small"
-                    variant="tertiary"
-                    color="neutral"
-                    icon={<Copy />}
-                    disabled={
-                      lastAiJobTranscript?.status !== 'success' ||
-                      !transcriptMarkdown
-                    }
-                    onClick={handleCopy}
+                    variant="secondary"
+                    icon={<ArrowUpRight />}
+                    disabled={isTranscriptCopyDisabled}
+                    onClick={() => {
+                      if (transcriptMarkdown) {
+                        void transcriptAction.run(transcriptMarkdown)
+                      }
+                    }}
                   >
-                    {t('shared:actions.copyText')}
+                    <span className="recording-page__transcript-action-label">
+                      {transcriptAction.label}
+                      {transcriptAction.logo(isTranscriptCopyDisabled)}
+                    </span>
                   </Button>
-                  <OpenInDocsButton
-                    lastAiJobTranscript={lastAiJobTranscript}
-                    supportsSynchronousDocsCreation={
-                      data?.docs_integration_supports_synchroneous_calls ??
-                      false
-                    }
-                  />
-                </>
-              )}
+                ) : (
+                  <>
+                    <Button
+                      aria-label={t('shared:actions.copyText')}
+                      size="small"
+                      variant="tertiary"
+                      color="neutral"
+                      icon={<Copy />}
+                      disabled={isTranscriptCopyDisabled}
+                      onClick={handleCopy}
+                    >
+                      {t('shared:actions.copyText')}
+                    </Button>
+                    <OpenInDocsButton
+                      docsIntegrationEnabled={
+                        data?.docs_integration_enabled ?? false
+                      }
+                      lastAiJobTranscript={lastAiJobTranscript}
+                    />
+                  </>
+                ))}
 
               <FileActionMenu
                 file={recording}
                 largeTrigger={isMobile}
                 showCopyText={isMobile}
-                showOpenInDocs={isMobile}
+                showTranscriptAction={isMobile}
               />
             </div>
           </div>

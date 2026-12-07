@@ -2,6 +2,14 @@ import { fetchApi } from './fetchApi'
 import { keys } from './queryKeys'
 import { useQuery } from '@tanstack/react-query'
 
+export interface TranscriptAction {
+  url: string
+  logo_url: string
+  disabled_logo_url?: string
+  label: string
+  translations: Record<string, string>
+}
+
 export interface ApiConfig {
   LANGUAGE_CODE: string
   restricted_access_message?: Record<string, string>
@@ -24,7 +32,7 @@ export interface ApiConfig {
     android_download_link: string
   }
   docs_integration_enabled: boolean
-  docs_integration_supports_synchroneous_calls: boolean
+  transcript_action: TranscriptAction | null
   data_policy: {
     file_auto_hard_delete_after_days: number
     original_file_data_delete_after_days: number

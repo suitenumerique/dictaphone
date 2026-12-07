@@ -46,6 +46,12 @@ $mobile: map.get($themes, 'default', 'globals', 'breakpoints', 'xs');
     }
   }
 
+  &__transcript-action-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--c--globals--spacings--xxs);
+  }
+
   &__main-content {
     display: flex;
     flex-direction: column;
