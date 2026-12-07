@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Clipboard,
   Linking,
   Pressable,
   ScrollView,
@@ -40,6 +41,7 @@ import { colors } from '@/components/colors'
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown'
 import { DEFAULT_DATA_POLICY, useConfigStore } from '@/services/configStore'
 import { CreateInDocsModal } from '@/components/CreateInDocsModal'
+import { TranscriptActionLogo } from '@/components/TranscriptActionLogo'
 
 type RecordingDetailsRouteProp = RouteProp<
   RootStackParamList,
@@ -52,7 +54,7 @@ export default function RecordingDetailsScreen() {
   const route = useRoute<RecordingDetailsRouteProp>()
   const navigation = useNavigation<StackNavigationProp>()
   const { id } = route.params
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const docsBlocked = useCooldown('docsCreate').isBlocked
   const insets = useInsets()
 
@@ -68,10 +70,17 @@ export default function RecordingDetailsScreen() {
       DEFAULT_DATA_POLICY.file_auto_hard_delete_after_days
   )
 
-  const supportsSynchronousDocsCreation = useConfigStore(
-    (state) =>
-      state.config?.docs_integration_supports_synchroneous_calls ?? false
+  const showDocsAction = useConfigStore(
+    (state) => state.config?.docs_integration_enabled ?? false
   )
+  const transcriptAction = useConfigStore(
+    (state) => state.config?.transcript_action
+  )
+  const locale = (i18n.resolvedLanguage ?? i18n.language).toLowerCase()
+  const transcriptActionLabel =
+    transcriptAction?.translations[locale] ??
+    transcriptAction?.translations[locale.split('-')[0]] ??
+    transcriptAction?.label
 
   const [openMetaInfo, setOpenMetaInfo] = useState(false)
   useEffect(() => {
@@ -167,23 +176,20 @@ export default function RecordingDetailsScreen() {
       return
     }
 
-    if (supportsSynchronousDocsCreation) {
-      createInDocs.mutate(lastAiJobTranscript, {
-        onSuccess: (res) =>
-          void openDocsUrl(res.doc_url, 'recordings.createInDocsError'),
-        onError: (error) => {
-          if (!isRateLimitError(error))
-            showDocsError('recordings.createInDocsError')
-        },
-      })
-    }
+    createInDocs.mutate(lastAiJobTranscript, {
+      onSuccess: (res) =>
+        void openDocsUrl(res.doc_url, 'recordings.createInDocsError'),
+      onError: (error) => {
+        if (!isRateLimitError(error))
+          showDocsError('recordings.createInDocsError')
+      },
+    })
   }, [
     createInDocs,
     lastAiJobTranscript,
     openDocsUrl,
     openInDocs,
     showDocsError,
-    supportsSynchronousDocsCreation,
   ])
 
   const transcriptQ = useTranscript(lastAiJobTranscript)
@@ -217,10 +223,27 @@ export default function RecordingDetailsScreen() {
     }
   }, [transcriptMarkdown])
 
-  const canOpenInDocs =
-    lastAiJobTranscript?.status === 'success' &&
-    (Boolean(lastAiJobTranscript.docs_app_id) ||
-      supportsSynchronousDocsCreation)
+  const isTranscriptActionDisabled =
+    lastAiJobTranscript?.status !== 'success' || !transcriptMarkdown
+  const transcriptActionColor = isTranscriptActionDisabled
+    ? colors.disabledContent
+    : colors.secondaryContent
+
+  const handleCopyAndOpen = async () => {
+    if (!transcriptAction || isTranscriptActionDisabled) return
+
+    try {
+      Clipboard.setString(transcriptMarkdown)
+      await Linking.openURL(transcriptAction.url)
+    } catch {
+      Alert.alert(
+        t('recordings.menu.errorTitle'),
+        t('recordings.copyAndOpenError')
+      )
+    }
+  }
+
+  const canOpenInDocs = lastAiJobTranscript?.status === 'success'
   const isDocsActionDisabled =
     !canOpenInDocs ||
     openInDocs.isPending ||
@@ -379,20 +402,67 @@ export default function RecordingDetailsScreen() {
           ]}
         >
           <View style={styles.bottomBar}>
-            <Pressable
-              style={({ pressed }) => [
-                styles.openInDocsButton,
-                pressed && styles.openInDocsButtonPressed,
-                isDocsActionDisabled && styles.openInDocsButtonDisabled,
-              ]}
-              disabled={isDocsActionDisabled}
-              onPress={handleOpenInDocs}
-            >
-              <DocsIcon />
-              <AppText style={styles.openInDocsButtonText}>
-                {t('recordings.openInDocs')}
-              </AppText>
-            </Pressable>
+            {transcriptAction ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={transcriptActionLabel}
+                accessibilityState={{ disabled: isTranscriptActionDisabled }}
+                style={({ pressed }) => [
+                  styles.bottomBarAction,
+                  styles.transcriptActionButton,
+                  pressed && styles.transcriptActionButtonPressed,
+                  isTranscriptActionDisabled &&
+                    styles.transcriptActionButtonDisabled,
+                ]}
+                disabled={isTranscriptActionDisabled}
+                onPress={handleCopyAndOpen}
+              >
+                <Lucide
+                  name="arrow-up-right"
+                  size={20}
+                  color={transcriptActionColor}
+                />
+                <AppText
+                  variant="bodyMedium"
+                  color={transcriptActionColor}
+                  style={[
+                    styles.transcriptActionText,
+                    styles.centeredActionText,
+                  ]}
+                  numberOfLines={2}
+                >
+                  {transcriptActionLabel}
+                </AppText>
+                <TranscriptActionLogo
+                  uri={
+                    (isTranscriptActionDisabled
+                      ? transcriptAction.disabled_logo_url
+                      : null) ?? transcriptAction.logo_url
+                  }
+                />
+              </Pressable>
+            ) : showDocsAction ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.bottomBarAction,
+                  styles.openInDocsButton,
+                  pressed && styles.openInDocsButtonPressed,
+                  isDocsActionDisabled && styles.openInDocsButtonDisabled,
+                ]}
+                disabled={isDocsActionDisabled}
+                onPress={handleOpenInDocs}
+              >
+                <DocsIcon />
+                <AppText
+                  style={[
+                    styles.openInDocsButtonText,
+                    styles.centeredActionText,
+                  ]}
+                >
+                  {t('recordings.openInDocs')}
+                </AppText>
+              </Pressable>
+            ) : null}
 
             <Pressable
               style={({ pressed }) => [
@@ -402,7 +472,7 @@ export default function RecordingDetailsScreen() {
               onPress={handleShareMarkdown}
               hitSlop={8}
             >
-              <Lucide name="share" size={22} color="#304DDF" />
+              <Lucide name="share" size={22} color={colors.secondaryContent} />
             </Pressable>
           </View>
         </View>
@@ -493,6 +563,7 @@ const styles = StyleSheet.create({
   bottomBar: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     maxWidth: 500,
     gap: 8,
     width: '100%',
@@ -513,15 +584,17 @@ const styles = StyleSheet.create({
       },
     ],
   },
-  openInDocsButton: {
+  bottomBarAction: {
     flex: 1,
-    height: 48,
     borderRadius: 8,
-    backgroundColor: colors.primary,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
+  },
+  openInDocsButton: {
+    height: 48,
+    backgroundColor: colors.primary,
   },
   openInDocsButtonDisabled: {
     backgroundColor: '#97989b',
@@ -533,6 +606,25 @@ const styles = StyleSheet.create({
   openInDocsButtonText: {
     color: '#FFFFFF',
     fontSize: 16,
+  },
+  transcriptActionButton: {
+    minHeight: 48,
+    backgroundColor: colors.secondary,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  transcriptActionButtonPressed: {
+    backgroundColor: colors.secondaryPressed,
+  },
+  transcriptActionButtonDisabled: {
+    backgroundColor: colors.secondaryDisabled,
+  },
+  transcriptActionText: {
+    flexShrink: 1,
+  },
+  centeredActionText: {
+    // Marianne's visible glyphs sit below the center of the native line box.
+    transform: [{ translateY: -2 }],
   },
   shareButton: {
     width: 52,

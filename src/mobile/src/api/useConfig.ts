@@ -34,7 +34,7 @@ export interface ApiConfig {
     android_min_version: string
   }
   docs_integration_enabled: boolean
-  docs_integration_supports_synchroneous_calls?: boolean
+  transcript_action?: NonNullable<ConfigStore['config']>['transcript_action']
   data_policy: {
     original_file_data_delete_after_days: number
     file_auto_hard_delete_after_days: number
@@ -54,8 +54,6 @@ const fetchConfig = async (): Promise<ConfigStore['config']> => {
           DEFAULT_MAX_RECORDING_DURATION_SECONDS,
       },
       docs_integration_enabled: config.docs_integration_enabled ?? false,
-      docs_integration_supports_synchroneous_calls:
-        config.docs_integration_supports_synchroneous_calls ?? false,
       data_policy: {
         original_file_data_delete_after_days:
           config.data_policy.original_file_data_delete_after_days ??

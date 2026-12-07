@@ -34,8 +34,16 @@ const apiConfigSchema = z.object({
     android_version: z.string(),
     android_min_version: z.string(),
   }),
-  docs_integration_enabled: z.boolean(),
-  docs_integration_supports_synchroneous_calls: z.boolean().default(false),
+  docs_integration_enabled: z.boolean().default(false),
+  transcript_action: z
+    .object({
+      url: z.string(),
+      logo_url: z.string(),
+      disabled_logo_url: z.string().optional(),
+      label: z.string(),
+      translations: z.record(z.string(), z.string()),
+    })
+    .nullish(),
   data_policy: z
     .object({
       file_auto_hard_delete_after_days: z.number(),

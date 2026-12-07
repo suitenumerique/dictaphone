@@ -3,6 +3,9 @@ export const colors = {
   primaryPressed: '#2845c1',
   secondary: '#dae2ff',
   secondaryPressed: '#c8d3ff',
+  secondaryContent: '#304ddf',
+  secondaryDisabled: '#f0f0f3',
+  disabledContent: '#a4abbc',
 
   backgroundError: '#cf202d',
   backgroundErrorPressed: '#9d2227',
