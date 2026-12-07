@@ -11,6 +11,7 @@ from core.configuration import (
     BucketConfiguration,
     DataPolicyConfiguration,
     DataPolicyConfigurations,
+    TranscriptActionConfiguration,
     clear_configuration_cache,
     get_email_domain,
     get_profile_for_email,
@@ -222,6 +223,21 @@ def test_data_policy_notification_and_docs_options_are_configurable(settings):
 
     assert profile.auto_create_in_docs is False
     assert profile.send_notification_email is True
+
+
+@pytest.mark.parametrize(
+    "disabled_logo_url",
+    ["file:///logo.png", "https://user:password@editor.example/logo.png"],
+)
+def test_transcript_action_rejects_unsafe_disabled_logo_url(disabled_logo_url):
+    """The disabled logo uses the same public URL constraints as the regular logo."""
+    with pytest.raises(ValidationError, match="disabled_logo_url"):
+        TranscriptActionConfiguration(
+            url="https://editor.example/new",
+            logo_url="https://editor.example/logo.png",
+            label="Copy and open in Editor",
+            disabled_logo_url=disabled_logo_url,
+        )
 
 
 def test_disabling_docs_rejects_explicit_automatic_creation():

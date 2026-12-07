@@ -54,7 +54,13 @@ def test_frontend_configuration_exposes_base_settings(settings):
     assert content["feature_flags"] == {"new_editor": True}
 
 
-def test_frontend_configuration_uses_authenticated_user_domain_profile(settings):
+@pytest.mark.parametrize(
+    "disabled_logo",
+    [{}, {"disabled_logo_url": "https://editor.example/logo-disabled.png"}],
+)
+def test_frontend_configuration_uses_authenticated_user_domain_profile(
+    settings, disabled_logo
+):
     """The frontend receives the policy selected for the logged-in user's domain."""
     settings.DOCS_INTEGRATION_ENABLED = True
     settings.FRONTEND_CONFIGURATION = {
@@ -71,6 +77,7 @@ def test_frontend_configuration_uses_authenticated_user_domain_profile(settings)
             "transcript_action": {
                 "url": "https://editor.example/new",
                 "logo_url": "https://editor.example/logo.png",
+                **disabled_logo,
                 "label": "Copy and open in Editor",
                 "translations": {"fr_FR": "Copier et ouvrir dans Editor"},
             },
@@ -94,6 +101,7 @@ def test_frontend_configuration_uses_authenticated_user_domain_profile(settings)
     assert config["transcript_action"] == {
         "url": "https://editor.example/new",
         "logo_url": "https://editor.example/logo.png",
+        **disabled_logo,
         "label": "Copy and open in Editor",
         "translations": {"fr-fr": "Copier et ouvrir dans Editor"},
     }

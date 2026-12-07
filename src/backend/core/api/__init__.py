@@ -82,7 +82,7 @@ def get_app_configuration(request):
         # Released mobile clients use this key to decide whether to offer creation.
         docs_integration_supports_synchroneous_calls=profile.docs_integration_enabled,
         transcript_action=(
-            profile.transcript_action.model_dump(mode="json")
+            profile.transcript_action.model_dump(mode="json", exclude_none=True)
             if request.user.is_authenticated and profile.transcript_action
             else None
         ),

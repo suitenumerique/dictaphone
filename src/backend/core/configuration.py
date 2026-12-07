@@ -140,16 +140,17 @@ class TranscriptActionConfiguration(BaseModel):
 
     url: HttpUrl
     logo_url: HttpUrl
+    disabled_logo_url: HttpUrl | None = None
     label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     translations: dict[
         str, Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     ] = Field(default_factory=dict)
 
-    @field_validator("url", "logo_url")
+    @field_validator("url", "logo_url", "disabled_logo_url")
     @classmethod
-    def reject_credentials(cls, url: HttpUrl) -> HttpUrl:
+    def reject_credentials(cls, url: HttpUrl | None) -> HttpUrl | None:
         """These URLs are sent to clients and must not contain credentials."""
-        if url.username is not None or url.password is not None:
+        if url is not None and (url.username is not None or url.password is not None):
             raise ValueError("Transcript action URLs cannot contain credentials")
         return url
 
