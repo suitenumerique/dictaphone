@@ -9,7 +9,11 @@ const SHARED_UPLOAD_PREFIX = 'web-recording-shared-upload:'
 const sharedCheckpointSchema = z.record(z.string(), z.string().min(1))
 type Metadata = Pick<
   StoredRecording,
-  'createdAt' | 'filename' | 'language' | 'finalizationFileId'
+  | 'createdAt'
+  | 'filename'
+  | 'language'
+  | 'participantCount'
+  | 'finalizationFileId'
 >
 
 // Keep valid fields when another field is stale or corrupt. In particular,
@@ -19,6 +23,13 @@ const recordingMetadataSchema = z.object({
   createdAt: z.number().min(-8.64e15).max(8.64e15).optional().catch(undefined),
   filename: z.string().endsWith('.ogg').optional().catch(undefined),
   language: z.enum(TRANSCRIPTION_LANGUAGES).optional().catch(undefined),
+  participantCount: z
+    .number()
+    .int()
+    .positive()
+    .max(2_147_483_647)
+    .nullish()
+    .catch(undefined),
   finalizationFileId: z.string().min(1).optional().catch(undefined),
 })
 
@@ -37,7 +48,13 @@ export function readRecordingMetadata(id: string): Partial<Metadata> {
 
 /** Return whether the metadata, including a cleared checkpoint, reached disk. */
 export function saveRecordingMetadata(id: string, metadata: Metadata) {
-  const { createdAt, filename, language, finalizationFileId } = metadata
+  const {
+    createdAt,
+    filename,
+    language,
+    participantCount,
+    finalizationFileId,
+  } = metadata
   try {
     localStorage.setItem(
       METADATA_PREFIX + id,
@@ -45,6 +62,7 @@ export function saveRecordingMetadata(id: string, metadata: Metadata) {
         createdAt,
         filename,
         language,
+        participantCount,
         finalizationFileId,
       })
     )

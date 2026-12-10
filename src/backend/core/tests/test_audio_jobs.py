@@ -164,7 +164,7 @@ def test_validation_schedules_transcription_once(
     django_capture_on_commit_callbacks, caplog
 ):
     """Only independent validation success publishes duration and a transcription intent."""
-    file = ready_file(duration_seconds=999)
+    file = ready_file(duration_seconds=999, participant_count=3)
     start_audio_extraction(file.id)
     with (
         patch("core.tasks.file.call_transcribe_service.delay") as transcribe,
@@ -194,7 +194,9 @@ def test_validation_schedules_transcription_once(
         file.audio_extraction_state
         == models.FileAudioExtractionStateChoices.EXTRACTION_DONE
     )
-    assert file.ai_jobs.get().validated_audio_job_id == validation.id
+    ai_job = file.ai_jobs.get()
+    assert ai_job.validated_audio_job_id == validation.id
+    assert ai_job.participant_count == 3
     assert validation.source_job_id == transcoding.id
     assert "Suspicious audio duration difference" in caplog.text
     client = APIClient()

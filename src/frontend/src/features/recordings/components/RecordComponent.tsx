@@ -1,3 +1,4 @@
+import { ParticipantCountModal } from './ParticipantCountModal'
 import { SignalLevelMeter } from '@/features/recordings/components/SignalLevelMeter.tsx'
 import { useRecordingController } from '@/features/recordings/hooks/useRecordingController.ts'
 import { useDisablePageRefresh } from '@/hooks/disablePageRegresh.ts'
@@ -26,9 +27,13 @@ export default function RecordComponent() {
   const { t } = useTranslation(['record'])
   const wakeLockRef = useRef<WakeLockSentinel | null>(null)
   const stopInFlightRef = useRef(false)
+  const [didStop, setDidStop] = useState(false)
 
   const {
     recorderState,
+    recordingAwaitingParticipantCount,
+    maxParticipantCount,
+    finishParticipantPrompt,
     selectedAudioInputId,
     audioInputs,
     recordingDurationMs,
@@ -51,7 +56,11 @@ export default function RecordComponent() {
   const isStarting = recorderState === 'starting'
   const isStopping = recorderState === 'stopping'
 
-  const isBusy = isStarting || isRecordingInProgress || isStopping
+  const isBusy =
+    isStarting ||
+    isRecordingInProgress ||
+    isStopping ||
+    Boolean(recordingAwaitingParticipantCount)
   useDisablePageRefresh(isBusy, t('record:preventGoBackAlert'))
 
   const [openInputSelection, setOpenInputSelection] = useState(false)
@@ -140,14 +149,27 @@ export default function RecordComponent() {
 
     stopInFlightRef.current = true
     try {
-      if (await stopRecording()) navigate('/recordings')
+      if (await stopRecording()) setDidStop(true)
     } finally {
       stopInFlightRef.current = false
     }
-  }, [isRecordingInProgress, navigate, stopRecording])
+  }, [isRecordingInProgress, stopRecording])
+
+  useEffect(() => {
+    if (didStop && !recordingAwaitingParticipantCount) navigate('/recordings')
+  }, [didStop, navigate, recordingAwaitingParticipantCount])
 
   return (
     <div className="record-component">
+      {recordingAwaitingParticipantCount && (
+        <ParticipantCountModal
+          maxParticipantCount={maxParticipantCount}
+          onComplete={(participantCount) => {
+            finishParticipantPrompt(participantCount)
+            setDidStop(true)
+          }}
+        />
+      )}
       <div className="record-component__content">
         <p
           className={`record-component__status ${

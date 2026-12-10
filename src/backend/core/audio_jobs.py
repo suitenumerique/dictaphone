@@ -210,6 +210,7 @@ def _queue_transcription(file, validation):
             type=AiJobTypeChoices.TRANSCRIPT,
             status=AiJobStatusChoices.PENDING,
             language=file.language,
+            participant_count=file.participant_count,
             validated_audio_job=validation,
         )
     else:

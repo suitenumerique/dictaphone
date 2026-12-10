@@ -315,6 +315,7 @@ const triggerUpload = async (): Promise<void> => {
         },
         source: recordingToUpload.source ?? 'mobile_recording',
         language: recordingToUpload.language,
+        participantCount: recordingToUpload.participantCount,
         uploadId,
         wifiOnly: settings.wifiOnlyUpload && !bypassWifiOnly,
         onUploadPrepared: ({ fileId, uploadId: preparedUploadId }) => {

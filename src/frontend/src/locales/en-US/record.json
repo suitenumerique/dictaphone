@@ -1,4 +1,10 @@
 {
+  "participantCount": {
+    "title": "How many people spoke?",
+    "label": "Number of participants (1–{{max}})",
+    "skip": "Skip",
+    "continue": "Continue"
+  },
   "title": "Audio recording",
   "newRecording": "New recording",
   "newRecordingAriaLabel": "Start a new recording",

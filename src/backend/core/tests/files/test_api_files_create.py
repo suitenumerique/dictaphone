@@ -65,6 +65,7 @@ def test_api_files_create_authenticated_success(legacy_payload):
     assert not hasattr(file, "type")
     assert file.creator == user
     assert file.language == "fr"
+    assert file.participant_count is None
     assert file.upload_state == FileUploadStateChoices.PENDING
 
 
@@ -90,6 +91,50 @@ def test_api_files_create_authenticated_with_custom_language():
     file = File.objects.get()
     assert file.language == "en"
     assert response.json()["language"] == "en"
+
+
+@pytest.mark.parametrize(
+    "count,expected_status,max_count",
+    [
+        (None, 201, None),
+        (1, 201, None),
+        (20, 201, None),
+        (21, 400, None),
+        (0, 400, None),
+        (-1, 400, None),
+        (1.5, 400, None),
+        (True, 400, None),
+        (25, 201, 25),
+        (26, 400, 25),
+    ],
+)
+def test_api_files_create_participant_count(
+    settings, count, expected_status, max_count
+):
+    """File creation accepts a positive whole participant count up to the configured cap."""
+    if max_count is not None:
+        settings.RECORDING_MAX_PARTICIPANT_COUNT = max_count
+
+    client = APIClient()
+    client.force_login(factories.UserFactory())
+
+    response = client.post(
+        "/api/v1.0/files/",
+        {
+            "filename": "recording.ogg",
+            "duration_seconds": 1,
+            "participant_count": count,
+        },
+        format="json",
+    )
+
+    assert response.status_code == expected_status
+    if expected_status == 201:
+        assert File.objects.get().participant_count == count
+        assert response.data["participant_count"] == count
+    else:
+        assert "participant_count" in response.data
+        assert not File.objects.exists()
 
 
 def test_api_files_create_file_authenticated_no_filename():

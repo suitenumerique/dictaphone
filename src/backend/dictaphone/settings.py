@@ -675,6 +675,14 @@ class Base(Configuration):
         environ_prefix=None,
     )
 
+    RECORDING_PARTICIPANT_COUNT_ENABLED = values.BooleanValue(
+        False, environ_prefix=None
+    )
+
+    RECORDING_MAX_PARTICIPANT_COUNT = values.PositiveIntegerValue(
+        20, environ_prefix=None
+    )
+
     FRONTEND_CONFIGURATION = {
         "analytics": JsonDictValue(
             {}, environ_name="FRONTEND_ANALYTICS", environ_prefix=None
@@ -1079,6 +1087,11 @@ class Base(Configuration):
         if cls.FILE_UPLOAD_TMP_PATH == cls.FILE_UPLOAD_PATH:
             raise ValueError(
                 "FILE_UPLOAD_TMP_PATH cannot be the same as FILE_UPLOAD_PATH"
+            )
+
+        if not 1 <= cls.RECORDING_MAX_PARTICIPANT_COUNT <= 2_147_483_647:
+            raise ValueError(
+                "RECORDING_MAX_PARTICIPANT_COUNT must be between 1 and 2147483647."
             )
 
         if not cls.SKIP_STORAGE_CONFIGURATION:

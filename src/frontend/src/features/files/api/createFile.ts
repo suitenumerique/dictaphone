@@ -83,6 +83,7 @@ export const createPendingAudioFile = async ({
   createdAt,
   source,
   language,
+  participantCount = null,
   signal,
 }: {
   filename: string
@@ -90,6 +91,7 @@ export const createPendingAudioFile = async ({
   createdAt: string
   source: 'web_recording' | 'web_file_upload'
   language: TranscriptionLanguage
+  participantCount?: number | null
   signal?: AbortSignal
 }) => {
   const pendingFile = await fetchApi<ApiFileItem>(`/files/`, {
@@ -102,6 +104,7 @@ export const createPendingAudioFile = async ({
       duration_seconds: durationSeconds,
       source,
       language,
+      participant_count: participantCount,
     }),
     rateLimitScope: 'upload',
   }).finally(() => {

@@ -91,6 +91,7 @@ const recording = {
   filePath: '/documents/audio.m4a',
   title: 'Audio',
   language: 'fr' as const,
+  participantCount: 3,
   duration_seconds: 42,
   created_at: '2026-10-21T10:00:00Z',
   uploadingStatus: 'uploading' as const,
@@ -142,6 +143,7 @@ describe('bounded upload retries', () => {
     expect(mocks.createFile).toHaveBeenCalledWith(
       expect.objectContaining({
         file: expect.objectContaining({ uri: recording.filePath }),
+        participantCount: 3,
       })
     )
     expect(currentRecording()).toMatchObject({

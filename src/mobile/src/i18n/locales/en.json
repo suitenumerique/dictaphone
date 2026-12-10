@@ -6,6 +6,12 @@
     "skip": "Skip for now"
   },
   "home": {
+    "participantCount": {
+      "title": "How many people spoke?",
+      "label": "Number of participants (1–{{max}})",
+      "skip": "Skip",
+      "continue": "Continue"
+    },
     "record": "Record",
     "stop": "Stop",
     "pause": "Pause",

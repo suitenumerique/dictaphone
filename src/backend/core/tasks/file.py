@@ -184,6 +184,7 @@ def create_transcription_job(file_id, language=None, *, allow_pending=True):
         type=AiJobTypeChoices.TRANSCRIPT,
         status=AiJobStatusChoices.PENDING,
         language=file.language if language is None else language,
+        participant_count=file.participant_count,
         validated_audio_job=validation,
     )
 
@@ -278,12 +279,19 @@ def call_transcribe_service(ai_job_id):
             if not _reserve_transcription_audio(ai_job):
                 return ai_job.id
 
+            # Omit the hint for legacy recordings and when the user skipped it.
+            diarization = (
+                {"diarization_num_speakers": ai_job.participant_count}
+                if ai_job.participant_count is not None
+                else {}
+            )
             response = session.post(
                 settings.AI_SERVICE_URL + "async-jobs/transcribe/",
                 json={
                     "user_sub": file.creator.sub,
                     "user_email": file.creator.email,
                     "language": ai_job.language,
+                    **diarization,
                     "cloud_storage_url": generate_download_object_url(
                         validation.source_job.output_object,
                         expires_in=60 * 60 * 24,

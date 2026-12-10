@@ -806,6 +806,7 @@ class AiFileJobAdmin(AiJobDurationMixin, admin.ModelAdmin):
         "failure_reason",
         "file",
         "language",
+        "participant_count",
         "docs_app_id",
         "docs_creation_in_progress",
         "validated_audio_job",
@@ -825,6 +826,7 @@ class AiFileJobAdmin(AiJobDurationMixin, admin.ModelAdmin):
                     "status",
                     "failure_reason",
                     "file",
+                    "participant_count",
                     "result_object",
                 )
             },
