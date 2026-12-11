@@ -412,6 +412,7 @@ class Base(Configuration):
         (
             ("en-us", _("English")),
             ("fr-fr", _("French")),
+            ("nl-nl", _("Dutch")),
         )
     )
 
@@ -684,6 +685,14 @@ class Base(Configuration):
     FRONTEND_CONFIGURATION = {
         "analytics": JsonDictValue(
             {}, environ_name="FRONTEND_ANALYTICS", environ_prefix=None
+        ),
+        # La Suite app launcher service list. Exposed through the config API so
+        # operators can point it at their own instance without rebuilding the
+        # frontend.
+        "gaufre_api_url": values.Value(
+            "https://lasuite.numerique.gouv.fr/api/services",
+            environ_name="FRONTEND_GAUFRE_API_URL",
+            environ_prefix=None,
         ),
     }
 

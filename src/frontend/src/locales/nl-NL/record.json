@@ -1,0 +1,89 @@
+{
+  "title": "Audio-opname",
+  "newRecording": "Nieuwe opname",
+  "newRecordingAriaLabel": "Een nieuwe opname starten",
+  "transcriptionLanguage": "Transcriptietaal:",
+  "transcriptionLanguageAriaLabel": "Transcriptietaal selecteren",
+  "consentWarning": "Voor opnemen is toestemming van de deelnemers nodig",
+  "startRecording": "Opnemen starten",
+  "pauseRecording": "Pauzeren",
+  "resumeRecording": "Hervatten",
+  "playRecordedAudio": "Opgenomen audio afspelen",
+  "pauseRecordedAudio": "Opgenomen audio pauzeren",
+  "stopRecording": "Stoppen",
+  "viewSavedRecordings": "Opgeslagen opnames bekijken",
+  "discardRecording": "Verwijderen",
+  "uploadCta": "Uploaden",
+  "retryUpload": "Upload opnieuw proberen",
+  "recordingPrefix": "Opname",
+  "preventGoBackAlert": "De opnamepagina verlaten? Hiermee stopt de opname. Audio die al is opgeslagen, blijft beschikbaar in de opnamelijst.",
+  "mobileAlert": {
+    "title": "Opnemen kan zonder waarschuwing stoppen of onbetrouwbaar zijn",
+    "description": "In de mobiele webversie kan de opname zonder waarschuwing stoppen of mislukken, vooral als je je telefoon vergrendelt of van tabblad of app wisselt. In sommige gevallen kan de resulterende opname onvolledig of onbruikbaar zijn. Voor betrouwbaar opnemen raden we sterk de mobiele app aan, die blijft opnemen zelfs als het scherm vergrendeld is.",
+    "downloadApp": "App downloaden",
+    "continueAnyways": "Doorgaan in de browser"
+  },
+  "source": {
+    "ariaLabel": "Invoerbron selecteren",
+    "fallbackLabel": "Microfoon {{index}}",
+    "noInputs": "Geen microfoonbron beschikbaar.",
+    "signalLevelAriaLabel": "Microfoonsignaalniveau",
+    "noSoundDetected": "Geen geluid gedetecteerd!",
+    "lowSound": "Zeer zwak geluid!",
+    "soundOk": "Geluid is goed!"
+  },
+  "status": {
+    "savingRecording": "Opname opslaan",
+    "readyToRecord": "Klaar om op te nemen",
+    "requestingPermission": "Wachten op microfoontoestemming",
+    "recordingInProgress": "Opname bezig",
+    "recordingPaused": "Opname gepauzeerd",
+    "processingAudio": "Audio verwerken. De opname is gepauzeerd en wordt over enkele seconden automatisch hervat. Wacht tot de opname hervat voordat je spreekt.",
+    "uploadFailed": "Upload onderbroken"
+  },
+  "uploadRecovery": {
+    "title": "Je opname is nog beschikbaar",
+    "description": "De upload naar onze servers is mislukt. Probeer het nu nog één keer. Als het opnieuw mislukt, wordt het audiobestand automatisch gedownload zodat je het later kunt uploaden."
+  },
+  "recovery": {
+    "title": "Herstelbare opname gevonden",
+    "description": "Een eerdere opnamesessie staat nog lokaal opgeslagen. Upload deze nu of verwijder haar."
+  },
+  "confirmStop": {
+    "title": "Opname stoppen?",
+    "description": "Je opname wordt gestopt en geüpload.",
+    "cancel": "Doorgaan met opnemen",
+    "confirm": "Opname stoppen"
+  },
+  "warnings": {
+    "stayOnPage": "Je kunt deze pagina niet verlaten of vernieuwen tijdens het opnemen.",
+    "keepPhoneAwake": "Als je op een telefoon opneemt, houd het scherm aan om onderbrekingen te beperken."
+  },
+  "alerts": {
+    "recordingStorageWarning_one": "De browseropslag raakt bijna vol. De opname kan over ongeveer {{count}} minuut stoppen.",
+    "recordingStorageWarning_other": "De browseropslag raakt bijna vol. De opname kan over ongeveer {{count}} minuten stoppen.",
+    "recordingStorageStopped": "De opname is gestopt omdat de browseropslag bijna vol is. Je opgeslagen audio staat in de opnamelijst.",
+    "uploadFailedDownloaded": "De opname kon na een nieuwe poging niet worden geüpload. Het bestand \"{{fileName}}\" is gedownload en op je computer opgeslagen. Je kunt het later opnieuw uploaden of het supportteam informeren.",
+    "lowStorage": "Opname gestopt: er is minder dan 20 MB opslag beschikbaar.",
+    "storageQuotaExceeded": "Opname gestopt: het lokale opslagquotum is overschreden.",
+    "unkownError": "Opname gestopt: er is een onbekende fout opgetreden."
+  },
+  "errors": {
+    "recordingAccountChanged": "Het ingelogde account is gewijzigd. Start opnieuw met het juiste account.",
+    "recordingAccountVerificationFailed": "Het ingelogde account kon niet worden geverifieerd. Probeer het opnieuw.",
+    "unsupportedRecording": "Deze browser kan geen Ogg Opus-audio lokaal opslaan. Probeer een recente Chrome, Edge of Firefox op desktop, of gebruik de mobiele app.",
+    "recordingFormatDisabled": "Ogg-audiuploads zijn uitgeschakeld op deze server. Neem contact op met je beheerder.",
+    "insufficientRecordingStorage": "Er is te weinig browseropslag om te beginnen met opnemen.",
+    "recordingInterrupted": "De opname is onverwacht gestopt. Controleer de opnamelijst op audio die vóór de onderbreking is opgeslagen.",
+    "microphoneSwitchFailed": "Kon niet van microfoon wisselen. Controleer het geselecteerde apparaat en probeer het opnieuw.",
+    "storageInitializationFailed": "Initialiseren van de lokale opnameopslag is mislukt.",
+    "microphonePermissionDenied": "Microfoontoegang is geweigerd. Sta microfoontoestemming toe in je browserinstellingen.",
+    "microphonePermissionRequired": "Microfoontoegang is vereist om te beginnen met opnemen.",
+    "microphoneUnavailable": "Er kon geen microfoon worden geopend. Controleer of er een microfoon is aangesloten en ingeschakeld en probeer het opnieuw.",
+    "persistentStoragePermissionDenied": "Toegang tot permanente opslag is geweigerd. Sta toestemming voor permanente opslag toe in je browserinstellingen.",
+    "persistentStoragePermissionRequired": "Toegang tot permanente opslag is vereist om te beginnen met opnemen.",
+    "stopRecordingFailed": "Stoppen van de opname is niet goed gelukt.",
+    "recordingFailed": "Kon de opname niet starten. Probeer het opnieuw.",
+    "uploadFailed": "Upload mislukt. Probeer het nog één keer."
+  }
+}

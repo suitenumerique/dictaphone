@@ -29,6 +29,29 @@ def test_frontend_configuration_contains_mobile_apps(settings):
     }
 
 
+def test_frontend_configuration_exposes_gaufre_api_url(settings):
+    """The app launcher service list can be configured without a rebuild."""
+    response = Client().get("/api/v1.0/config/")
+
+    assert response.status_code == 200
+    assert (
+        response.json()["gaufre_api_url"]
+        == "https://lasuite.numerique.gouv.fr/api/services"
+    )
+
+    settings.FRONTEND_CONFIGURATION = {
+        "gaufre_api_url": "https://gaufre.example.com/api/services"
+    }
+
+    response = Client().get("/api/v1.0/config/")
+
+    assert response.status_code == 200
+    assert (
+        response.json()["gaufre_api_url"]
+        == "https://gaufre.example.com/api/services"
+    )
+
+
 def test_frontend_configuration_exposes_base_settings(settings):
     """Frontend configuration should include base app settings and frontend overrides."""
     settings.LANGUAGE_CODE = "fr-fr"

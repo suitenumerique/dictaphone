@@ -50,6 +50,10 @@ We use Kubernetes for our [production instance](https://transcripts.numerique.go
 > [!NOTE]
 > We are working hard to simplify and document the installation process. We will update this page as soon as possible.
 
+Set `FRONTEND_GAUFRE_API_URL` on the backend deployment to point the La Suite
+application launcher (the "gaufre") at a custom service list. The default is
+`https://lasuite.numerique.gouv.fr/api/services`.
+
 ## Getting started (developers)
 
 See **[Developing locally](./docs/developping_locally.md)** for Docker Compose or Kubernetes/Tilt (recommended). Run `make help` for Make targets.
