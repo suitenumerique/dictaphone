@@ -34,6 +34,9 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 
 ## Audit logging
 
+- Include audit logging when implementing new backend features. Use the existing
+  structured audit logging to record auditable operations and their applicable
+  outcomes, including success, denial, and failure.
 - Keep [docs/audit-logs.md](docs/audit-logs.md) in sync when adding,
   removing, or changing audit events. Update the table for the affected
   component with emission conditions, outcomes, and diagnostic fields.
