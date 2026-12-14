@@ -14,3 +14,4 @@ and this project adheres to
 - ✨(backend/audio-extractor) audit audio job processing
 - ✨(audio-extractor) audit S3 gateway transfers
 - ✨(backend) add pluggable analytics and user feature flags
+- ✨(backend) add a per-user rollout for the participant-count prompt

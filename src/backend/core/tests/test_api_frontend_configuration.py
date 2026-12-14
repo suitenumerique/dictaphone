@@ -1,12 +1,18 @@
 """Tests for frontend configuration endpoint."""
 
+from unittest.mock import patch
+
+from django.core.cache import cache
 from django.test import Client
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
+from core.analytics import UserFeatureFlag
 from core.factories import UserFactory
 
 pytestmark = pytest.mark.django_db
+PARTICIPANT_COUNT_FLAG = UserFeatureFlag.RECORDING_PARTICIPANT_COUNT_ENABLED
 
 
 def test_frontend_configuration_contains_mobile_apps(settings):
@@ -67,6 +73,86 @@ def test_frontend_configuration_enables_recording_participant_count(settings):
     config = response.json()
     assert config["recording_participant_count_enabled"] is True
     assert config["recording_max_participant_count"] == 25
+
+
+@pytest.mark.parametrize(
+    "value, enabled", [(True, True), (False, False), ("test", False)]
+)
+def test_frontend_configuration_uses_static_feature_flags(settings, value, enabled):
+    """Deployments can configure the flag without an analytics provider."""
+    settings.ANALYTICS_BACKEND_SETTINGS = {
+        "feature_flags": {PARTICIPANT_COUNT_FLAG: value}
+    }
+
+    response = Client().get("/api/v1.0/config/")
+
+    assert response.json()["recording_participant_count_enabled"] is enabled
+
+
+@patch("core.analytics.posthog.Posthog")
+def test_frontend_configuration_caches_posthog_flags_for_each_user(posthog, settings):
+    """Use only the current authenticated user's cached PostHog result."""
+    settings.ANALYTICS_BACKEND = "core.analytics.posthog.PostHogAnalytics"
+    settings.ANALYTICS_BACKEND_SETTINGS = {"api_key": "phc_test"}
+    settings.CACHES = {
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+    }
+    cache.clear()
+    evaluate = posthog.return_value.evaluate_flags
+    evaluate.return_value.get_flag.side_effect = [True, False]
+
+    client = Client()
+    url = "/api/v1.0/config/"
+    assert client.get(url).json()["recording_participant_count_enabled"] is False
+    evaluate.assert_not_called()
+
+    first_user, second_user = UserFactory.create_batch(2)
+    with capture_audit() as events:
+        client.force_login(first_user)
+        assert client.get(url).json()["recording_participant_count_enabled"] is True
+        evaluate.assert_called_once_with(
+            str(first_user.pk), flag_keys=[PARTICIPANT_COUNT_FLAG]
+        )
+        client.force_login(second_user)
+        assert client.get(url).json()["recording_participant_count_enabled"] is False
+        evaluate.assert_called_with(
+            str(second_user.pk), flag_keys=[PARTICIPANT_COUNT_FLAG]
+        )
+        client.force_login(first_user)
+        assert client.get(url).json()["recording_participant_count_enabled"] is True
+    assert evaluate.call_count == 2
+    evaluations = find_events(events, "analytics.feature_flags.evaluate")
+    assert [event["lasuite"]["outcome"] for event in evaluations] == [
+        "success",
+        "success",
+    ]
+
+
+@patch("core.analytics.posthog.Posthog")
+def test_frontend_configuration_survives_posthog_failure(posthog, settings):
+    """An unavailable flag disables the prompt and records a safe diagnostic."""
+    settings.ANALYTICS_BACKEND = "core.analytics.posthog.PostHogAnalytics"
+    settings.ANALYTICS_BACKEND_SETTINGS = {"api_key": "phc_test"}
+    settings.CACHES = {
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+    }
+    posthog.return_value.evaluate_flags.side_effect = RuntimeError("provider details")
+    user = UserFactory()
+    client = Client()
+    client.force_login(user)
+
+    with capture_audit() as events:
+        response = client.get("/api/v1.0/config/")
+
+    assert response.status_code == 200
+    assert response.json()["recording_participant_count_enabled"] is False
+    [event] = find_events(events, "analytics.feature_flags.evaluate")
+    assert event["lasuite"]["outcome"] == "failure"
+    assert event["user"]["id"] == str(user.pk)
+    assert event["error"] == {
+        "message": "feature_flags_lookup_failed",
+        "type": "RuntimeError",
+    }
 
 
 @pytest.mark.parametrize(

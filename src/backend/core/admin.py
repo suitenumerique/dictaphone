@@ -787,13 +787,7 @@ class AiFileJobAdmin(AiJobDurationMixin, admin.ModelAdmin):
         "updated_at",
         "computed_duration",
     )
-    list_filter = (
-        "type",
-        "status",
-        "failure_reason",
-        "created_at",
-        "updated_at",
-    )
+    list_filter = ("type", "status", "failure_reason", "created_at", "updated_at")
     search_fields = (
         "id",
         "remote_job_id",
