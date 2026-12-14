@@ -311,6 +311,7 @@ follow cleanup across runs.
 | `migrate_storage_objects` | `objects` counts for aligned, migrated, deferred, failed, and skipped objects. During a preview, `migrated` is the number of candidates that would move. |
 | `reconcile_pending_storage_objects` | `objects` counts for available, deleted, failed, and skipped records. |
 | `purge_transcription_usage` | `retention_days` and the number of usage records `deleted`. |
+| `clear_analytics_cache` | On success, `matched` counts Redis scan matches for the configured PostHog feature flag cache namespace. Keys can expire before deletion. A cache without pattern deletion support or a Redis error produces a failed command outcome. |
 | `createsuperuser` | `account_change` reports `created`, `promoted`, or `password_reset`. The saved account ID is in `user.target.id`. |
 | `create_demo` | `users_created` after demo data creation completes. |
 

@@ -15,3 +15,4 @@ and this project adheres to
 - ✨(audio-extractor) audit S3 gateway transfers
 - ✨(backend) add pluggable analytics and user feature flags
 - ✨(backend) add a per-user rollout for the participant-count prompt
+- ✨(backend) add a command to clear cached analytics feature flags

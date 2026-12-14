@@ -17,6 +17,7 @@ from .events import AnalyticsEvent
 from .user_feature_flags import UserFeatureFlag
 
 logger = logging.getLogger(__name__)
+DEFAULT_FEATURE_FLAGS_CACHE_PREFIX = "analytics:user_feature_flags:"
 
 
 class PostHogAnalytics(AnalyticsBackend):
@@ -28,7 +29,7 @@ class PostHogAnalytics(AnalyticsBackend):
         api_key: str,
         host: str = "https://eu.i.posthog.com",
         feature_flags_cache_ttl: int = 60,
-        feature_flags_cache_prefix: str = "analytics:user_feature_flags:",
+        feature_flags_cache_prefix: str = DEFAULT_FEATURE_FLAGS_CACHE_PREFIX,
         **kwargs: Any,
     ) -> None:
         # Event capture is batched by default. Flag evaluation may block on a cache miss.
