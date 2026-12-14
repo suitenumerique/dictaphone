@@ -71,6 +71,7 @@
     "keepPhoneAwake": "If you are recording on a phone, keep the screen on to reduce recording interruptions."
   },
   "alerts": {
+    "transcriptionOptionsNotSaved": "Browser storage could not save your transcription settings. If the upload is interrupted, your choices may be lost when you reload.",
     "recordingStorageWarning_one": "Browser storage is running low. Recording may stop in about {{count}} minute.",
     "recordingStorageWarning_other": "Browser storage is running low. Recording may stop in about {{count}} minutes.",
     "recordingStorageStopped": "Recording stopped because browser storage is running low. Your saved audio is in the recordings list.",

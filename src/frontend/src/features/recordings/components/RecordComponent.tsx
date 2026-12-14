@@ -1,6 +1,8 @@
 import { TranscriptionOptionsModal } from './TranscriptionOptionsModal'
 import { SignalLevelMeter } from '@/features/recordings/components/SignalLevelMeter.tsx'
 import { useRecordingController } from '@/features/recordings/hooks/useRecordingController.ts'
+import type { TranscriptionLanguage } from '@/features/settings/settingsStore'
+import { addToast, ToasterItem } from '@/features/ui/components/toaster/Toaster'
 import { useDisablePageRefresh } from '@/hooks/disablePageRegresh.ts'
 import { Button } from '@gouvfr-lasuite/ui-components'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -159,20 +161,28 @@ export default function RecordComponent() {
     if (didStop && !recordingAwaitingParticipantCount) navigate('/recordings')
   }, [didStop, navigate, recordingAwaitingParticipantCount])
 
+  const handleTranscriptionOptions = (
+    language: TranscriptionLanguage,
+    participantCount: number | null
+  ) => {
+    if (finishParticipantPrompt(language, participantCount) === false) {
+      addToast(
+        <ToasterItem type="info" closeButton>
+          {t('record:alerts.transcriptionOptionsNotSaved')}
+        </ToasterItem>
+      )
+    }
+    setDidStop(true)
+  }
+
   return (
     <div className="record-component">
       {recordingAwaitingParticipantCount && (
         <TranscriptionOptionsModal
           mode="recording"
           initialLanguage={recordingLanguage}
-          onClose={() => {
-            finishParticipantPrompt(recordingLanguage, null)
-            setDidStop(true)
-          }}
-          onConfirm={(language, participantCount) => {
-            finishParticipantPrompt(language, participantCount)
-            setDidStop(true)
-          }}
+          onClose={() => handleTranscriptionOptions(recordingLanguage, null)}
+          onConfirm={handleTranscriptionOptions}
         />
       )}
       <div className="record-component__content">

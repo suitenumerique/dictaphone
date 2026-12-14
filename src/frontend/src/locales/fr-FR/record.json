@@ -71,6 +71,7 @@
     "keepPhoneAwake": "Si vous enregistrez sur un téléphone, gardez l'écran allumé pour limiter les interruptions."
   },
   "alerts": {
+    "transcriptionOptionsNotSaved": "Vos paramètres de transcription n’ont pas pu être sauvegardés dans le navigateur. Si le transfert est interrompu, vos choix risquent d’être perdus au rechargement de la page.",
     "recordingStorageWarning_one": "L’espace de stockage du navigateur est presque plein. L’enregistrement pourrait s’arrêter dans environ {{count}} minute.",
     "recordingStorageWarning_other": "L’espace de stockage du navigateur est presque plein. L’enregistrement pourrait s’arrêter dans environ {{count}} minutes.",
     "recordingStorageStopped": "L’enregistrement s’est arrêté par manque d’espace de stockage dans le navigateur. Vous retrouverez l’audio sauvegardé dans la liste des enregistrements.",

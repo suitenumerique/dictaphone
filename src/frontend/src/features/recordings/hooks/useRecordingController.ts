@@ -443,7 +443,10 @@ export function useRecordingController(autoStart = false) {
     }
   }, [])
 
-  /** Persist the transcription options before making the recording eligible for upload. */
+  /**
+   * Save the options for recovery before queueing the recording. Return false
+   * if the upload will use options that could only be kept in memory.
+   */
   const finishParticipantPrompt = (
     language: TranscriptionLanguage,
     participantCount: number | null
@@ -454,18 +457,25 @@ export function useRecordingController(autoStart = false) {
     setRecordingAwaitingParticipantCount(null)
     if (!recording || recording.ownerId !== store.activeOwnerId) return
 
-    if (recording.storage === 'opfs')
+    const saved =
+      recording.storage !== 'opfs' ||
       saveRecordingMetadata(recording.id, {
         ...recording,
         language,
         participantCount,
       })
-    useSettingsStore.getState().setNewTranscriptionLanguage(language)
     store.updateRecording(recording.id, {
       language,
       participantCount,
       status: 'stopped',
     })
+    try {
+      useSettingsStore.getState().setNewTranscriptionLanguage(language)
+    } catch {
+      // Saving the language preference is best effort when local storage is full.
+      console.warn('Transcription language preference could not be saved')
+    }
+    return saved
   }
 
   return {
