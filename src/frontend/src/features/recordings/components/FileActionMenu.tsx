@@ -5,6 +5,7 @@ import {
 } from '@/features/ui/components/RateLimitNotice'
 import { canRetryAiJob } from '@/features/ai-jobs/utils/failurePresentation'
 import { AiJobFailureAlert } from './AiJobFailureAlert'
+import { TranscriptionOptionsModal } from './TranscriptionOptionsModal'
 import { DropdownMenu, DropdownMenuProps } from '@gouvfr-lasuite/ui-components'
 import {
   ArrowUpRight,
@@ -54,7 +55,6 @@ import {
   buildTranscriptViewSegments,
 } from '@/features/ai-jobs/utils/transcript.ts'
 
-const RETRY_LANGUAGES: TTranscriptionLanguage[] = ['fr', 'en', 'de', 'nl']
 type ExportFormat = 'markdown' | 'srt' | 'json'
 
 const sanitizeFileName = (value: string) => {
@@ -96,8 +96,10 @@ export function FileActionMenu({
   showCopyText?: boolean
   showTranscriptAction?: boolean
 }) {
-  const { t } = useTranslation(['recordings', 'shared'])
+  const { t } = useTranslation(['recordings', 'shared', 'record'])
   const { data: config } = useConfig()
+  const participantCountEnabled =
+    config?.recording_participant_count_enabled ?? false
   const docsIntegrationEnabled = config?.docs_integration_enabled ?? false
   const transcriptAction = useTranscriptAction()
   const queryClient = useQueryClient()
@@ -116,8 +118,6 @@ export function FileActionMenu({
   const [isCopyingText, setIsCopyingText] = useState(false)
   const [isExporting, setIsExporting] = useState(false)
   const [exportFormat, setExportFormat] = useState<ExportFormat>('srt')
-  const [retryLanguage, setRetryLanguage] =
-    useState<TTranscriptionLanguage | null>(null)
   const [, navigate] = useLocation()
 
   const deleteFileMutation = useDeleteFile()
@@ -136,17 +136,6 @@ export function FileActionMenu({
 
   const isRetryPending = lastAiJobTranscript?.status === 'pending'
 
-  const retryLanguages = useMemo(() => {
-    return RETRY_LANGUAGES.map((language) => ({
-      label: t(`actions.changeLanguageModal.languageOptions.${language}`),
-      value: language,
-      disabled:
-        lastAiJobTranscript?.status === 'success'
-          ? lastAiJobTranscript?.language === language
-          : false,
-    }))
-  }, [lastAiJobTranscript?.language, lastAiJobTranscript?.status, t])
-
   const canOpenRetryModal =
     canRetryAiJob(lastAiJobTranscript) &&
     !retryBlocked &&
@@ -163,38 +152,40 @@ export function FileActionMenu({
         return
       }
       setRetryFailure(null)
-      setRetryLanguage(retryLanguages.find((el) => !el.disabled)!.value)
       setOpenRetryModal(mode)
     },
-    [canOpenRetryModal, retryLanguages]
+    [canOpenRetryModal]
   )
 
-  const handleRetry = useCallback(() => {
-    if (!lastAiJobTranscript?.id || !retryLanguage) {
-      return
-    }
-
-    retryWithLanguageMutation.mutate(
-      { id: lastAiJobTranscript.id, language: retryLanguage },
-      {
-        onSuccess: (job) => {
-          if (job.status === 'failed') {
-            setRetryFailure(job)
-            return
-          }
-          setRetryFailure(null)
-          setOpenRetryModal(false)
-          setIsOpen(false)
-          addToast(
-            <ToasterItem type="info">
-              <span>{t('actions.retry.success')}</span>
-            </ToasterItem>
-          )
-        },
-        onError: (error) => addErrorToast(error, t('actions.retry.error')),
+  const handleRetry = useCallback(
+    (language: TTranscriptionLanguage, participantCount?: number | null) => {
+      if (!lastAiJobTranscript?.id) {
+        return
       }
-    )
-  }, [lastAiJobTranscript, retryLanguage, retryWithLanguageMutation, t])
+
+      retryWithLanguageMutation.mutate(
+        { id: lastAiJobTranscript.id, language, participantCount },
+        {
+          onSuccess: (job) => {
+            if (job.status === 'failed') {
+              setRetryFailure(job)
+              return
+            }
+            setRetryFailure(null)
+            setOpenRetryModal(false)
+            setIsOpen(false)
+            addToast(
+              <ToasterItem type="info">
+                <span>{t('actions.retry.success')}</span>
+              </ToasterItem>
+            )
+          },
+          onError: (error) => addErrorToast(error, t('actions.retry.error')),
+        }
+      )
+    },
+    [lastAiJobTranscript, retryWithLanguageMutation, t]
+  )
 
   const handleRename = useCallback(() => {
     partialUpdateFileMutation.mutate(
@@ -500,8 +491,12 @@ export function FileActionMenu({
 
     if (lastAiJobTranscript?.id && lastAiJobTranscript?.status === 'success') {
       out.push({
-        label: t('actions.changeLanguage.label'),
-        subText: t('actions.changeLanguage.subLabel'),
+        label: participantCountEnabled
+          ? t('record:transcriptionSettings')
+          : t('actions.changeLanguage.label'),
+        subText: participantCountEnabled
+          ? undefined
+          : t('actions.changeLanguage.subLabel'),
         isDisabled:
           file.lifecycle_state !== 'active' || isRetryPending || retryBlocked,
         icon: <Language size="small" />,
@@ -591,6 +586,7 @@ export function FileActionMenu({
     showTranscriptAction,
     transcriptAction,
     docsIntegrationEnabled,
+    participantCountEnabled,
     showCopyText,
     retryBlocked,
     docsBlocked,
@@ -790,64 +786,22 @@ export function FileActionMenu({
           />
         </div>
       </Modal>
-      <Modal
-        size={ModalSize.SMALL}
-        isOpen={openRetryModal !== false}
-        onClose={() => setOpenRetryModal(false)}
-        preventClose={retryWithLanguageMutation.isPending}
-        closeOnEsc={!retryWithLanguageMutation.isPending}
-        closeOnClickOutside={!retryWithLanguageMutation.isPending}
-        title={t(
-          openRetryModal === 'retry'
-            ? 'actions.retryModal.title'
-            : 'actions.changeLanguageModal.title'
-        )}
-        subtitle={t(
-          openRetryModal === 'retry'
-            ? 'actions.retryModal.description'
-            : 'actions.changeLanguageModal.description'
-        )}
-        rightActions={
-          <>
-            <Button
-              variant="bordered"
-              onClick={() => setOpenRetryModal(false)}
-              disabled={retryWithLanguageMutation.isPending}
-              color="neutral"
-            >
-              {t('shared:actions.cancel')}
-            </Button>
-            <Button
-              onClick={handleRetry}
-              disabled={
-                !retryLanguage ||
-                retryWithLanguageMutation.isPending ||
-                retryBlocked ||
-                !canRetryAiJob(retryFailure)
-              }
-            >
-              {t('actions.retry.label')}
-            </Button>
-          </>
-        }
-      >
-        {retryFailure && <AiJobFailureAlert job={retryFailure} />}
-        <RateLimitNotice scope="transcriptionRetry" />
-        <br />
-        <Select
-          label={t('actions.changeLanguageModal.selectLangLabel')}
-          value={retryLanguage ?? ''}
-          onChange={(event) =>
-            setRetryLanguage(event.target.value as TTranscriptionLanguage)
+      {openRetryModal && lastAiJobTranscript && (
+        <TranscriptionOptionsModal
+          mode={participantCountEnabled ? 'retry' : openRetryModal}
+          previousJob={lastAiJobTranscript}
+          showParticipantCount={participantCountEnabled}
+          isPending={retryWithLanguageMutation.isPending}
+          isConfirmBlocked={retryBlocked || !canRetryAiJob(retryFailure)}
+          onClose={() => setOpenRetryModal(false)}
+          onConfirm={(language, count) =>
+            handleRetry(language, participantCountEnabled ? count : undefined)
           }
-          clearable={false}
-          disabled={retryWithLanguageMutation.isPending}
-          options={retryLanguages}
-        />
-        {openRetryModal === 'changeLanguage' && (
-          <p>{t('actions.changeLanguageModal.extra')}</p>
-        )}
-      </Modal>
+        >
+          {retryFailure && <AiJobFailureAlert job={retryFailure} />}
+          <RateLimitNotice scope="transcriptionRetry" />
+        </TranscriptionOptionsModal>
+      )}
     </div>
   )
 }

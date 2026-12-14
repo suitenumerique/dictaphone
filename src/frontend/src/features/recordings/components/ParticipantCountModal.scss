@@ -1,0 +1,14 @@
+.participant-count-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--c--globals--spacings--sm);
+}
+
+.participant-count-grid__secondary-preset {
+  justify-content: center;
+  text-align: center;
+}
+
+.participant-count-grid__other {
+  grid-column: 1 / -1;
+}

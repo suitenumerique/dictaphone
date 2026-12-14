@@ -222,6 +222,7 @@ const uploadRecording = async (recordingId: string) => {
         createdAt: new Date(recording.createdAt).toISOString(),
         source: recording.source,
         language: recording.language,
+        participantCount: recording.participantCount,
         signal: requestSignal(),
       })
       // Another tab can switch the session between /users/me and the POST.
@@ -736,6 +737,10 @@ async function recoverOpfsRecording(id: string, ownerId: string) {
     finalizationFileId,
     source: 'web_recording',
     language: saved.language ?? current?.language ?? 'fr',
+    participantCount:
+      saved.participantCount === undefined
+        ? current?.participantCount
+        : saved.participantCount,
   })
   console.info(
     audio

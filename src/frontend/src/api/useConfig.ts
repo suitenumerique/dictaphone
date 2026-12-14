@@ -19,6 +19,8 @@ export interface ApiConfig {
     id: string
     host: string
   }
+  recording_participant_count_enabled?: boolean
+  recording_max_participant_count?: number
   audio_recording: {
     upload_is_enabled: boolean
     max_size: number

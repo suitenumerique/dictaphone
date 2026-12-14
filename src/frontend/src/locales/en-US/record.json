@@ -1,8 +1,19 @@
 {
+  "transcriptionSettings": "Transcription settings",
+  "participantCount": {
+    "title": "How many people spoke?",
+    "description": "Helps distinguish speakers in the transcript.",
+    "auto": "Auto",
+    "other": "Other",
+    "allCounts": "All counts",
+    "skip": "Skip",
+    "continue": "Continue"
+  },
   "title": "Audio recording",
   "newRecording": "New recording",
   "newRecordingAriaLabel": "Start a new recording",
   "transcriptionLanguage": "Transcription language:",
+  "transcriptionLanguageDescription": "The main language spoken in the recording.",
   "transcriptionLanguageAriaLabel": "Select transcription language",
   "consentWarning": "Recording requires participants' consent",
   "startRecording": "Start recording",

@@ -1,5 +1,6 @@
 import { useConfig } from '@/api/useConfig.ts'
 import { AudioInputManager } from '@/features/recordings/recorder'
+import { saveRecordingMetadata } from '@/features/recordings/recorder/opfsMetadata'
 import { OGG_MIME_TYPE } from '@/features/recordings/recorder/opfs'
 import {
   MicrophoneUnavailableError,
@@ -20,7 +21,10 @@ import {
   requireRecordingOwner,
   useLocalRecordingsStore,
 } from '@/features/recordings/store/useLocalRecordingsStore.ts'
-import { useSettingsStore } from '@/features/settings/settingsStore'
+import {
+  useSettingsStore,
+  type TranscriptionLanguage,
+} from '@/features/settings/settingsStore'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -56,6 +60,11 @@ export function useRecordingController(autoStart = false) {
   const startingRef = useRef(false)
   const captureOwner = useRef<string | null>(null)
   const splitInFlight = useRef(false)
+  const participantPromptEnabled = useRef(false)
+  const [
+    recordingAwaitingParticipantCount,
+    setRecordingAwaitingParticipantCount,
+  ] = useState<string | null>(null)
   const startedAt = useRef<number | null>(null)
   const accumulatedMs = useRef(0)
   const [recorderState, setRecorderState] =
@@ -70,6 +79,11 @@ export function useRecordingController(autoStart = false) {
   const [recordingWarning, setRecordingWarning] =
     useState<StorageWarning | null>(null)
   const maxDuration = appConfig?.audio_recording?.max_duration_seconds ?? 0
+
+  useEffect(() => {
+    participantPromptEnabled.current =
+      appConfig?.recording_participant_count_enabled === true
+  }, [appConfig?.recording_participant_count_enabled])
 
   useEffect(() => {
     const inputs = new AudioInputManager()
@@ -95,17 +109,22 @@ export function useRecordingController(autoStart = false) {
       onFinished: (id, result, interrupted) => {
         const store = useLocalRecordingsStore.getState()
         if (result) {
-          // A clean stop enters the upload queue. Interrupted audio stays local
-          // until the user chooses to retry it from the recordings list.
+          const canQueue =
+            !interrupted &&
+            store.getRecordingById(id)?.ownerId === store.activeOwnerId
+          const promptForCount =
+            canQueue &&
+            recorderRef.current === recorder &&
+            participantPromptEnabled.current &&
+            !splitInFlight.current
+          // Keep the finalized audio recoverable and out of the upload queue
+          // while the count is unknown. A duration split continues recording.
           store.updateRecording(id, {
-            status:
-              interrupted ||
-              store.getRecordingById(id)?.ownerId !== store.activeOwnerId
-                ? 'exited'
-                : 'stopped',
+            status: canQueue && !promptForCount ? 'stopped' : 'exited',
             totalBytes: result.file.size,
             durationMs: result.durationMs,
           })
+          if (promptForCount) setRecordingAwaitingParticipantCount(id)
         } else {
           const owner = store.getRecordingById(id)?.ownerId
           if (owner) void recoverFailedRecording(id, owner)
@@ -424,8 +443,41 @@ export function useRecordingController(autoStart = false) {
     }
   }, [])
 
+  /** Persist the transcription options before making the recording eligible for upload. */
+  const finishParticipantPrompt = (
+    language: TranscriptionLanguage,
+    participantCount: number | null
+  ) => {
+    if (!recordingAwaitingParticipantCount) return
+    const store = useLocalRecordingsStore.getState()
+    const recording = store.getRecordingById(recordingAwaitingParticipantCount)
+    setRecordingAwaitingParticipantCount(null)
+    if (!recording || recording.ownerId !== store.activeOwnerId) return
+
+    if (recording.storage === 'opfs')
+      saveRecordingMetadata(recording.id, {
+        ...recording,
+        language,
+        participantCount,
+      })
+    useSettingsStore.getState().setNewTranscriptionLanguage(language)
+    store.updateRecording(recording.id, {
+      language,
+      participantCount,
+      status: 'stopped',
+    })
+  }
+
   return {
     recorderState,
+    recordingAwaitingParticipantCount,
+    recordingLanguage: recordingAwaitingParticipantCount
+      ? (useLocalRecordingsStore
+          .getState()
+          .getRecordingById(recordingAwaitingParticipantCount)?.language ??
+        'fr')
+      : 'fr',
+    finishParticipantPrompt,
     selectedAudioInputId,
     audioInputs,
     recordingDurationMs,

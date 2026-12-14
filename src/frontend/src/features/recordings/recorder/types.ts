@@ -41,6 +41,7 @@ export type StoredRecording = {
   finalizationFileId?: string
   source: 'web_recording'
   language: TranscriptionLanguage
+  participantCount?: number | null
 } & (
   | { storage: 'opfs'; ownerId: string }
   // Only legacy IndexedDB drafts can be shared within the browser profile.

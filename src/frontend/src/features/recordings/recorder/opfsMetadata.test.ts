@@ -3,6 +3,7 @@ import {
   deleteSharedUploadCheckpoints,
   readRecordingMetadata,
   readSharedUploadCheckpoint,
+  saveRecordingMetadata,
   saveSharedUploadCheckpoint,
 } from './opfsMetadata'
 
@@ -34,6 +35,7 @@ it('preserves a valid upload checkpoint when display metadata is malformed', () 
       createdAt: 9e15,
       filename: 'recording.webm',
       language: 'unknown',
+      participantCount: 0,
       finalizationFileId: 'server-file',
     })
   )
@@ -47,6 +49,29 @@ it.each([null, 'invalid JSON', '[]', 'false'])(
   (value) => {
     stubMetadata(value)
     expect(readRecordingMetadata('recording')).toEqual({})
+  }
+)
+
+it.each([3, null])(
+  'persists participant count %s for recovery',
+  (participantCount) => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key),
+      setItem: (key: string, value: string) => values.set(key, value),
+    })
+
+    expect(
+      saveRecordingMetadata('draft', {
+        createdAt: 123,
+        filename: 'recording.ogg',
+        language: 'fr',
+        participantCount,
+      })
+    ).toBe(true)
+    expect(readRecordingMetadata('draft').participantCount).toBe(
+      participantCount
+    )
   }
 )
 

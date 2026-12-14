@@ -1,8 +1,19 @@
 {
+  "transcriptionSettings": "Paramètres de transcription",
+  "participantCount": {
+    "title": "Combien de personnes ont parlé ?",
+    "description": "Aide à distinguer les voix dans la transcription.",
+    "auto": "Auto",
+    "other": "Autre",
+    "allCounts": "Tous les nombres",
+    "skip": "Passer",
+    "continue": "Continuer"
+  },
   "title": "Enregistrement audio",
   "newRecording": "Nouvel enregistrement",
   "newRecordingAriaLabel": "Démarrer un nouvel enregistrement",
   "transcriptionLanguage": "Langue :",
+  "transcriptionLanguageDescription": "La langue la plus parlée dans l’enregistrement.",
   "transcriptionLanguageAriaLabel": "Sélectionner la langue de transcription",
   "consentWarning": "L'enregistrement nécessite le consentement des participants.",
   "startRecording": "Démarrer l'enregistrement",
