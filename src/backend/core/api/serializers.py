@@ -389,7 +389,7 @@ class CreateFileSerializer(ListFileSerializer):
 
     class Meta:
         model = models.File
-        fields = [*ListFileSerializer.Meta.fields, "policy", "acl"]
+        fields = [*ListFileSerializer.Meta.fields, "participant_count", "policy", "acl"]
         read_only_fields = [
             *(
                 field
@@ -401,9 +401,15 @@ class CreateFileSerializer(ListFileSerializer):
         ]
 
     def get_fields(self):
-        """Force the id field to be writable."""
+        """Allow client-supplied IDs and apply the configured participant limit."""
         fields = super().get_fields()
         fields["id"].read_only = False
+        fields["participant_count"] = serializers.IntegerField(
+            min_value=1,
+            max_value=settings.RECORDING_MAX_PARTICIPANT_COUNT,
+            allow_null=True,
+            required=False,
+        )
 
         return fields
 

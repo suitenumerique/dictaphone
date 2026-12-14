@@ -15,6 +15,7 @@ from django.contrib.auth import models as auth_models
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.core import validators
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models, transaction
 from django.db.models import Case, F, OuterRef, Q, Subquery, Value, When
 from django.db.models.deletion import ProtectedError
@@ -478,6 +479,9 @@ class File(BaseModel):
         max_length=2,
         choices=ISO_639_1_CHOICES,
         default="fr",
+    )
+    participant_count = models.PositiveIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)]
     )
     description = models.TextField(null=True, blank=True)
     malware_detection_info = models.JSONField(
@@ -1131,6 +1135,10 @@ class AiFileJob(BaseModel):
         max_length=2,
         choices=ISO_639_1_CHOICES,
         default="fr",
+    )
+    # Snapshot the hint used for this job, including for automatic retries.
+    participant_count = models.PositiveIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)]
     )
     docs_app_id = models.CharField(max_length=255, null=True, blank=True)
     docs_creation_in_progress = models.BooleanField(default=False)

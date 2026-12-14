@@ -52,6 +52,21 @@ def test_frontend_configuration_exposes_base_settings(settings):
     assert content["docs_integration_enabled"] is True
     assert content["docs_integration_supports_synchroneous_calls"] is True
     assert content["feature_flags"] == {"new_editor": True}
+    assert content["recording_participant_count_enabled"] is False
+    assert content["recording_max_participant_count"] == 20
+
+
+def test_frontend_configuration_enables_recording_participant_count(settings):
+    """The recording prompt can be enabled for both clients through app config."""
+    settings.RECORDING_PARTICIPANT_COUNT_ENABLED = True
+    settings.RECORDING_MAX_PARTICIPANT_COUNT = 25
+
+    response = Client().get("/api/v1.0/config/")
+
+    assert response.status_code == 200
+    config = response.json()
+    assert config["recording_participant_count_enabled"] is True
+    assert config["recording_max_participant_count"] == 25
 
 
 @pytest.mark.parametrize(

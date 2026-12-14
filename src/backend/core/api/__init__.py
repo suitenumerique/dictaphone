@@ -78,6 +78,8 @@ def get_app_configuration(request):
     }
     config.update(settings.FRONTEND_CONFIGURATION)
     config.update(
+        recording_participant_count_enabled=settings.RECORDING_PARTICIPANT_COUNT_ENABLED,
+        recording_max_participant_count=settings.RECORDING_MAX_PARTICIPANT_COUNT,
         docs_integration_enabled=profile.docs_integration_enabled,
         # Released mobile clients use this key to decide whether to offer creation.
         docs_integration_supports_synchroneous_calls=profile.docs_integration_enabled,

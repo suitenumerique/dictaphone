@@ -16,8 +16,10 @@ from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core import factories
 from core.models import (
+    AiFileJob,
     AiJobStatusChoices,
     AiJobTypeChoices,
+    File,
     FileAudioExtractionStateChoices,
 )
 from core.tasks.file import (
@@ -327,3 +329,35 @@ def test_task_result_publication_failure_audited_after_rollback(operation):
     job.refresh_from_db()
     assert job.status == AiJobStatusChoices.PENDING
     assert job.result_object.published_at is None
+
+
+@patch("core.tasks.file.session.post")
+def test_task_call_transcribe_service_with_custom_language(mock_post, settings):
+    """Submit the requested language and the participant count snapshotted for the job."""
+    settings.FILE_UPLOAD_APPLY_RESTRICTIONS = False
+    file = factories.FileFactory(
+        with_audio=True,
+        upload_bytes=b"hello",
+        participant_count=3,
+        audio_extraction_state=FileAudioExtractionStateChoices.EXTRACTION_DONE,
+    )
+
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.headers = {}
+    response.iter_content.return_value = [
+        json.dumps({"job_id": "remote-transcript-job-id-en"}).encode()
+    ]
+    mock_post.return_value = response
+
+    job = create_transcription_job(file.id, language="en")
+    File.objects.filter(pk=file.pk).update(participant_count=5)
+    call_transcribe_service(job.id)
+
+    _, kwargs = mock_post.call_args
+    assert kwargs["json"]["language"] == "en"
+    assert kwargs["json"]["diarization_num_speakers"] == 3
+
+    ai_job = AiFileJob.objects.get(remote_job_id="remote-transcript-job-id-en")
+    assert ai_job.language == "en"
+    assert ai_job.participant_count == 3

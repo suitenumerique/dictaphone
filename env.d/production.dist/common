@@ -10,6 +10,9 @@ PYTHONPATH=/app
 
 # Dictaphone settings
 AI_SERVICE_URL=<AI service base URL ending in /api/v2/>
+# Enable with a transcription service that accepts diarization_num_speakers.
+RECORDING_PARTICIPANT_COUNT_ENABLED=True
+RECORDING_MAX_PARTICIPANT_COUNT=20
 
 # Optional Docs integration; enable only with a working URL and API key.
 DOCS_INTEGRATION_ENABLED=False

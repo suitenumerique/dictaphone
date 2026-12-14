@@ -216,6 +216,7 @@ def test_task_call_transcribe_service_success(mock_post, settings, seconds_below
     assert kwargs["stream"] is True
     assert kwargs["json"]["user_sub"] == file.creator.sub
     assert kwargs["json"]["language"] == "en"
+    assert "diarization_num_speakers" not in kwargs["json"]
     assert kwargs["json"]["cloud_storage_url"]
 
     ai_job = AiFileJob.objects.get(remote_job_id="remote-transcript-job-id")
@@ -225,33 +226,6 @@ def test_task_call_transcribe_service_success(mock_post, settings, seconds_below
     assert ai_job.status == AiJobStatusChoices.PENDING
     assert ai_job.language == "en"
     assert ai_job.validated_audio_job_id == file.latest_audio_job.id
-
-
-@patch("core.tasks.file.session.post")
-def test_task_call_transcribe_service_with_custom_language(mock_post, settings):
-    """Transcribe task should pass explicit language to AI service."""
-    settings.FILE_UPLOAD_APPLY_RESTRICTIONS = False
-    file = factories.FileFactory(
-        with_audio=True,
-        upload_bytes=b"hello",
-        audio_extraction_state=FileAudioExtractionStateChoices.EXTRACTION_DONE,
-    )
-
-    response = Mock()
-    response.raise_for_status.return_value = None
-    response.headers = {}
-    response.iter_content.return_value = [
-        json.dumps({"job_id": "remote-transcript-job-id-en"}).encode()
-    ]
-    mock_post.return_value = response
-
-    call_transcribe_service(create_transcription_job(file.id, language="en").id)
-
-    _, kwargs = mock_post.call_args
-    assert kwargs["json"]["language"] == "en"
-
-    ai_job = AiFileJob.objects.get(remote_job_id="remote-transcript-job-id-en")
-    assert ai_job.language == "en"
 
 
 @patch("core.tasks.file.session.post")
