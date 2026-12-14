@@ -213,7 +213,7 @@ HTTP `400` and emitted the `file.upload.finalize` failure below.
 
 | Action | When it is emitted | Success | Failure or denial |
 | --- | --- | --- | --- |
-| `file.ai_job.transcript.retry` | `POST /ai-jobs/{id}/retry/` requests a new transcript job. | `success` (`201`) when the API returns the new job. Use `ai_service.transcript.submit` for the outcome of submission to the processing service. | `denied` or `failure` follows the API response status. Validation can reject, for example, a pending job, audio that has yet to pass validation, or a retry in the same language as an already successful job. |
+| `file.ai_job.transcript.retry` | `POST /ai-jobs/{id}/retry/` requests a new transcript job. | `success` (`201`) when the API returns the new job. Use `ai_service.transcript.submit` for the outcome of submission to the processing service. | `denied` or `failure` follows the API response status. Validation can reject, for example, a pending job, audio that has yet to pass validation, an invalid participant count, or a retry of a successful job with neither a language nor a participant count change. |
 | `file.ai_job.transcript.read` | `GET /ai-jobs/{id}/transcript/` requests the stored transcript. | `success` (`200`) when the API serves the result. The content is excluded. | `denied` or `failure` follows the API response status. |
 | `file.ai_job.summary.read` | `GET /ai-jobs/{id}/summary/` requests the stored summary. | `success` (`200`) when the API serves the result. The content is excluded. | `denied` or `failure` follows the API response status. |
 | `file.ai_job.docs_integration.open` | `POST /ai-jobs/{id}/open-in-docs/` requests the linked document URL for a transcript or summary. | `success` (`200`) when Dictaphone returns the link. | `denied` or `failure` follows the API response status. |
@@ -224,7 +224,10 @@ When the API resolves a job, these events carry its ID in
 The Docs link event also carries `lasuite.details.job_type`. When a retry
 creates a job, its event records the original job in `ai_job_id`, the new job
 in `new_ai_job_id`, the previous and new languages in `language.from` and
-`language.to`, and the boolean `language_changed`, all under `lasuite.details`.
+`language.to`, and the boolean `language_changed`, all under `lasuite.details`. When the request
+explicitly supplies a participant count, the event also records
+`participant_count.from` and `participant_count.to`. A null count selects
+automatic speaker detection for the new job.
 
 ### Webhooks, result storage, and outbound services
 

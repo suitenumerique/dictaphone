@@ -1057,7 +1057,12 @@ class AiJobViewSet(
         ai_job = self.get_object()
         serializer = serializers.AiJobRetrySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        language = serializer.validated_data["language"]
+        options = serializer.validated_data
+        language = options["language"]
+        count_changed = (
+            options.get("participant_count", ai_job.participant_count)
+            != ai_job.participant_count
+        )
         file = ai_job.file
 
         if ai_job.type != AiJobTypeChoices.TRANSCRIPT:
@@ -1066,7 +1071,11 @@ class AiJobViewSet(
                 code="ai_job_retry_invalid_type",
             )
 
-        if ai_job.status == AiJobStatusChoices.SUCCESS and language == ai_job.language:
+        if (
+            ai_job.status == AiJobStatusChoices.SUCCESS
+            and language == ai_job.language
+            and not count_changed
+        ):
             raise drf_exceptions.ValidationError(
                 {
                     "language": "Cannot retry with the same language when job is successful."
@@ -1131,7 +1140,7 @@ class AiJobViewSet(
 
         try:
             reserved_job = create_transcription_job(
-                ai_job.file_id, language=language, allow_pending=False
+                ai_job.file_id, allow_pending=False, **options
             )
         except TranscriptionAlreadyPending as exc:
             raise drf_exceptions.ValidationError(
@@ -1146,6 +1155,11 @@ class AiJobViewSet(
             "language": {"from": ai_job.language, "to": reserved_job.language},
             "language_changed": ai_job.language != reserved_job.language,
         }
+        if "participant_count" in options:
+            self.audit_details["participant_count"] = {
+                "from": ai_job.participant_count,
+                "to": reserved_job.participant_count,
+            }
         try:
             new_ai_job_id = call_transcribe_service(reserved_job.id)
         except PermanentTranscriptionError, ValueError:

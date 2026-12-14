@@ -53,6 +53,7 @@ from core.webhook_models import WhisperXResponse
 from dictaphone.celery_app import app
 
 logger = logging.getLogger(__name__)
+_USE_FILE_PARTICIPANT_COUNT = object()
 
 
 class DocumentCreationAlreadyInProgress(Exception):
@@ -173,8 +174,18 @@ def _validate_transcription_audio(file, validation):
 
 
 @transaction.atomic
-def create_transcription_job(file_id, language=None, *, allow_pending=True):
-    """Reserve a transcript job and its input before invoking the submission task."""
+def create_transcription_job(
+    file_id,
+    language=None,
+    *,
+    allow_pending=True,
+    participant_count=_USE_FILE_PARTICIPANT_COUNT,
+):
+    """Reserve a transcript job with validated audio and a snapshot of its options.
+
+    An omitted count uses the locked file's hint. An explicit None selects
+    automatic detection for this job.
+    """
     file = File.objects.select_for_update().get(pk=file_id)
     if (
         not allow_pending
@@ -187,12 +198,14 @@ def create_transcription_job(file_id, language=None, *, allow_pending=True):
         )
     validation = file.latest_audio_job
     _validate_transcription_audio(file, validation)
+    if participant_count is _USE_FILE_PARTICIPANT_COUNT:
+        participant_count = file.participant_count
     return AiFileJob.objects.create(
         file=file,
         type=AiJobTypeChoices.TRANSCRIPT,
         status=AiJobStatusChoices.PENDING,
         language=file.language if language is None else language,
-        participant_count=file.participant_count,
+        participant_count=participant_count,
         validated_audio_job=validation,
     )
 

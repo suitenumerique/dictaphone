@@ -191,13 +191,17 @@ def test_api_ai_jobs_retry_non_transcript_bad_request(mock_task):
 
 
 @patch("core.api.viewsets.call_transcribe_service")
-def test_api_ai_jobs_retry_same_language_requires_failure(mock_task):
-    """Retry should be rejected for successful transcript with same language."""
+@pytest.mark.parametrize("options", [{}, {"participant_count": 3}])
+def test_api_ai_jobs_retry_same_language_requires_failure_or_count_change(
+    mock_task, options
+):
+    """A successful transcript can be retried only when its options change."""
     user = factories.UserFactory()
     ai_job = factories.AiFileJobFactory(
         type=AiJobTypeChoices.TRANSCRIPT,
         status=AiJobStatusChoices.SUCCESS,
         language="fr",
+        participant_count=3,
         file__creator=user,
     )
     client = APIClient()
@@ -205,7 +209,7 @@ def test_api_ai_jobs_retry_same_language_requires_failure(mock_task):
 
     response = client.post(
         f"/api/v1.0/ai-jobs/{ai_job.id}/retry/",
-        {"language": "fr"},
+        {"language": "fr", **options},
     )
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
@@ -267,6 +271,7 @@ def test_api_ai_jobs_retry_language_change_allowed(mock_task):
         status=AiJobStatusChoices.SUCCESS,
         language="fr",
         file__creator=user,
+        file__participant_count=3,
         file__upload_bytes=b"audio",
         file__audio_extraction_state=FileAudioExtractionStateChoices.EXTRACTION_DONE,
     )
@@ -286,6 +291,7 @@ def test_api_ai_jobs_retry_language_change_allowed(mock_task):
     assert retried_job.pk != ai_job.pk
     assert response.json()["id"] == str(retried_job.id)
     assert response.json()["language"] == "en"
+    assert response.json()["participant_count"] == 3
     assert retried_job.validated_audio_job_id == ai_job.file.latest_audio_job.id
     mock_task.assert_called_once_with(retried_job.id)
     assert len(events) == 1
@@ -298,6 +304,56 @@ def test_api_ai_jobs_retry_language_change_allowed(mock_task):
         "new_ai_job_id": str(retried_job.pk),
         "language": {"from": "fr", "to": "en"},
         "language_changed": True,
+    }
+
+
+@patch("core.api.viewsets.call_transcribe_service")
+@pytest.mark.parametrize("participant_count", [None, 2, 0, 6])
+def test_api_ai_jobs_retry_with_participant_count(
+    mock_task, settings, participant_count
+):
+    """Apply a valid count only to the new job, including automatic detection."""
+    settings.RECORDING_MAX_PARTICIPANT_COUNT = 5
+    user = factories.UserFactory()
+    ai_job = factories.AiFileJobFactory(
+        type=AiJobTypeChoices.TRANSCRIPT,
+        status=AiJobStatusChoices.SUCCESS,
+        language="fr",
+        participant_count=3,
+        file__creator=user,
+        file__participant_count=3,
+        file__upload_bytes=b"audio",
+        file__audio_extraction_state=FileAudioExtractionStateChoices.EXTRACTION_DONE,
+    )
+    mock_task.side_effect = lambda job_id: job_id
+    client = APIClient()
+    client.force_login(user)
+
+    with capture_audit() as events:
+        response = client.post(
+            f"/api/v1.0/ai-jobs/{ai_job.id}/retry/",
+            {"language": "fr", "participant_count": participant_count},
+            format="json",
+        )
+
+    if participant_count in (0, 6):
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "participant_count" in response.json()
+        mock_task.assert_not_called()
+        return
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert response.json()["participant_count"] == participant_count
+    retried_job = AiFileJob.objects.get(pk=response.json()["id"])
+    assert retried_job.participant_count == participant_count
+    ai_job.refresh_from_db()
+    assert ai_job.participant_count == 3
+    assert ai_job.file.participant_count == 3
+    mock_task.assert_called_once_with(retried_job.id)
+    [retry] = find_events(events, "file.ai_job.transcript.retry")
+    assert retry["lasuite"]["details"]["participant_count"] == {
+        "from": 3,
+        "to": participant_count,
     }
 
 

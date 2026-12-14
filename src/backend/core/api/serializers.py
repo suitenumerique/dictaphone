@@ -234,6 +234,17 @@ class AiJobRetrySerializer(serializers.Serializer):
 
     language = serializers.ChoiceField(choices=enums.ISO_639_1_CHOICES)
 
+    def get_fields(self):
+        """Validate explicit counts against the configured recording limit."""
+        fields = super().get_fields()
+        fields["participant_count"] = serializers.IntegerField(
+            min_value=1,
+            max_value=settings.RECORDING_MAX_PARTICIPANT_COUNT,
+            allow_null=True,
+            required=False,
+        )
+        return fields
+
     def create(self, validated_data):
         raise NotImplementedError()
 
