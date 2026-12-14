@@ -80,6 +80,18 @@ Mobile authentication events carry the authentication method in
 revocation).
 Token values, authorization codes, and PKCE verifiers are excluded.
 
+### Analytics
+
+| Action | When it is emitted | Success | Failure or denial |
+| --- | --- | --- | --- |
+| `analytics.feature_flags.evaluate` | Dictaphone evaluates the configured flag catalog through PostHog for an authenticated account on a cache miss, or encounters an error during lookup. | PostHog supplied a value for every requested flag. The `flags` detail lists their keys. | `flag_values_unavailable` lists unresolved keys in `unavailable_flags`. `feature_flags_lookup_failed` records a cache or evaluation exception class in `error.type`. |
+
+Events carry the user's stable ID and OIDC subject when available. They include
+the user's email and full name when `AUDIT_LOG_PERSONAL_DATA=true`. Flag values
+and provider credentials are excluded.
+A disabled flag is a successful evaluation. Cache hits, anonymous requests,
+and static flag checks do not emit this event.
+
 ### Files
 
 | Action | When it is emitted | Success | Failure or denial |

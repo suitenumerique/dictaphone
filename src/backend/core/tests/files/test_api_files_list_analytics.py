@@ -19,13 +19,15 @@ URL = "/api/v1.0/files/"
 def fixture_analytics_settings(settings):
     """Enable analytics with an isolated cache and no external PostHog calls."""
     settings.POSTHOG_ENABLED = True
+    settings.POSTHOG_API_KEY = "phc_test"
+    settings.POSTHOG_API_HOST = "https://posthog.example.com"
     settings.OIDC_ALLOWED_ROLES = ["allowed"]
     settings.CACHES = {
         "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
     }
     cache.clear()
-    with mock.patch("core.analytics.posthog.capture") as capture:
-        yield capture
+    with mock.patch("core.analytics.posthog.Posthog") as posthog:
+        yield posthog.return_value.capture
     cache.clear()
 
 
@@ -44,8 +46,8 @@ def test_list_sets_access_status_person_property(
     assert client.get(URL).status_code == 200
 
     analytics_settings.assert_called_once_with(
-        "files_listed",
-        distinct_id=user.id,
+        event="files_listed",
+        distinct_id=str(user.pk),
         properties={
             "client_source": "web",
             "$set": {
@@ -113,7 +115,7 @@ def test_list_analytics_hourly_per_user_and_client_source(analytics_settings):
         client.force_authenticate(user)
         assert client.get(URL).status_code == 200
         assert analytics_settings.call_count == 4
-        assert analytics_settings.call_args.kwargs["distinct_id"] == user.id
+        assert analytics_settings.call_args.kwargs["distinct_id"] == str(user.pk)
         assert (
             analytics_settings.call_args.kwargs["properties"]["$set"]["access_status"]
             == "allowed"
@@ -140,14 +142,14 @@ def test_list_analytics_disabled(settings, analytics_settings):
 
 
 @pytest.mark.parametrize("failure", ["cache", "posthog"])
-def test_list_analytics_failure_does_not_break_listing(failure):
+def test_list_analytics_failure_does_not_break_listing(failure, analytics_settings):
     """Cache and analytics failures leave the list endpoint available."""
     client = APIClient()
     client.force_authenticate(factories.UserFactory())
-    target = (
-        "core.analytics.cache.add"
-        if failure == "cache"
-        else "core.analytics.posthog.capture"
-    )
-    with mock.patch(target, side_effect=RuntimeError("unavailable")):
+    if failure == "posthog":
+        analytics_settings.side_effect = RuntimeError("unavailable")
+    cache_error = RuntimeError("unavailable") if failure == "cache" else None
+    with mock.patch(
+        "core.analytics.cache.add", return_value=True, side_effect=cache_error
+    ):
         assert client.get(URL).status_code == 200

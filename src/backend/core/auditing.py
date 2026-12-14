@@ -1,4 +1,4 @@
-"""File audit fields and context for outbound service calls."""
+"""Audit fields for users and files, and context for outbound service calls."""
 
 from dataclasses import replace
 from urllib.parse import urlsplit
@@ -8,7 +8,7 @@ from django.conf import settings
 
 from lasuite.future.logging import audit
 
-from core.models import AiFileJob, File
+from core.models import AiFileJob, File, User
 
 
 def file_target(file):
@@ -24,13 +24,17 @@ def file_target(file):
     }
 
 
-def worker_audit_fields(file):
-    """Describe a file and its creator for its authenticated audio worker."""
-    user = file.creator
+def user_audit_actor(user: User | None) -> dict[str, str | None] | None:
+    """Describe a known user, including email and name only when enabled."""
     actor = {"id": str(user.pk), "sub": user.sub} if user else None
     if actor and settings.AUDIT_LOG_PERSONAL_DATA:
         actor.update(email=user.email, full_name=user.full_name)
-    return {"actor": actor, "target": file_target(file)}
+    return actor
+
+
+def worker_audit_fields(file):
+    """Describe a file and its creator for its authenticated audio worker."""
+    return {"actor": user_audit_actor(file.creator), "target": file_target(file)}
 
 
 def outbound_request_id():

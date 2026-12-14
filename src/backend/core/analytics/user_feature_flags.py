@@ -1,0 +1,7 @@
+"""Catalog of feature flags used by Dictaphone."""
+
+from enum import StrEnum
+
+
+class UserFeatureFlag(StrEnum):
+    """Feature flags and their provider keys."""

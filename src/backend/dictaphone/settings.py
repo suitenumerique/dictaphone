@@ -21,7 +21,6 @@ from socket import gethostbyname, gethostname
 from django.utils.translation import gettext_lazy as _
 
 import dj_database_url
-import posthog
 import sentry_sdk
 from configurations import Configuration, values
 from lasuite.configuration.values import SecretFileValue
@@ -738,6 +737,9 @@ class Base(Configuration):
     )
 
     # Analytics
+    ANALYTICS_BACKEND = values.Value(None, environ_prefix=None)
+    ANALYTICS_BACKEND_SETTINGS = JsonDictValue({}, environ_prefix=None)
+
     POSTHOG_ENABLED = values.BooleanValue(False, environ_prefix=None)
     POSTHOG_API_KEY = values.Value(None, environ_prefix=None)
     POSTHOG_API_HOST = values.Value(None, environ_prefix=None)
@@ -1133,14 +1135,14 @@ class Base(Configuration):
             )
             sentry_sdk.set_tag("application", "backend")
 
-        if cls.POSTHOG_ENABLED is True:
-            if cls.POSTHOG_API_KEY and cls.POSTHOG_API_HOST:
-                posthog.api_key = cls.POSTHOG_API_KEY
-                posthog.host = cls.POSTHOG_API_HOST
-            else:
-                raise ValueError(
-                    "POSTHOG_API_KEY and POSTHOG_API_HOST must be set when POSTHOG_ENABLED is True"
-                )
+        if (
+            not cls.ANALYTICS_BACKEND
+            and cls.POSTHOG_ENABLED
+            and not (cls.POSTHOG_API_KEY and cls.POSTHOG_API_HOST)
+        ):
+            raise ValueError(
+                "POSTHOG_API_KEY and POSTHOG_API_HOST must be set when POSTHOG_ENABLED is True"
+            )
 
 
 class Build(Base):

@@ -401,7 +401,7 @@ class FileViewSet(
         """Override to implement a soft delete instead of dumping the record in database."""
         instance.soft_delete()
         analytics.capture_event(
-            analytics.EventName.FILE_SOFT_DELETED,
+            analytics.AnalyticsEvent.FILE_SOFT_DELETED,
             user=self.request.user,
             properties={
                 "duration_seconds": instance.duration_seconds,
@@ -613,7 +613,7 @@ class FileViewSet(
         start_audio_extraction(file.id)
 
         analytics.capture_event(
-            analytics.EventName.FILE_UPLOADED,
+            analytics.AnalyticsEvent.FILE_UPLOADED,
             user=request.user,
             properties={
                 "duration_seconds": file.duration_seconds,
@@ -1258,7 +1258,7 @@ class AiJobViewSet(
             ai_file_job.mark_failed(reason)
             if isinstance(payload, webhook_models.TranscribeWebhookFailurePayload):
                 analytics.capture_event(
-                    analytics.EventName.TRANSCRIPT_GENERATION_FAILURE,
+                    analytics.AnalyticsEvent.TRANSCRIPT_GENERATION_FAILURE,
                     user=ai_file_job.file.creator,
                     properties={
                         "generation_time_seconds": (

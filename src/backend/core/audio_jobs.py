@@ -250,9 +250,9 @@ def _capture_outcome(job, *, success):
             }
         )
     event = (
-        analytics.EventName.AUDIO_EXTRACTION_SUCCESS
+        analytics.AnalyticsEvent.AUDIO_EXTRACTION_SUCCESS
         if success
-        else analytics.EventName.AUDIO_EXTRACTION_FAILURE
+        else analytics.AnalyticsEvent.AUDIO_EXTRACTION_FAILURE
     )
     if success:
         properties["audio_duration_seconds"] = job.source_job.duration_seconds

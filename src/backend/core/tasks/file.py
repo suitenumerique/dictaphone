@@ -561,7 +561,7 @@ def handle_transcript_received(remote_job_id, url: str | None):
     )
 
     analytics.capture_event(
-        analytics.EventName.TRANSCRIPT_GENERATION_SUCCESS,
+        analytics.AnalyticsEvent.TRANSCRIPT_GENERATION_SUCCESS,
         user=ai_transcript_job.file.creator,
         properties={
             "generation_time_seconds": (
