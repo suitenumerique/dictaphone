@@ -91,6 +91,7 @@ def test_api_files_get_format(settings):
         "mimetype": file_obj.mimetype,
         "filename": file_obj.filename,
         "duration_seconds": file_obj.duration_seconds,
+        "participant_count": None,
         "size": None,
         "audio_extraction_state": file_obj.audio_extraction_state,
         "source": "unknown",
@@ -121,6 +122,27 @@ def test_api_files_get_format(settings):
             "upload_ended": True,
         },
     }
+
+
+@pytest.mark.parametrize("participant_count", [None, 3])
+def test_api_ai_job_participant_count(participant_count):
+    """Standalone and nested AI jobs expose the count stored on the job."""
+    job = factories.AiFileJobFactory(
+        file__participant_count=5,
+        participant_count=participant_count,
+        status=models.AiJobStatusChoices.SUCCESS,
+    )
+    client = APIClient()
+    client.force_login(job.file.creator)
+
+    job_response = client.get(f"/api/v1.0/ai-jobs/{job.id}/")
+    assert job_response.status_code == 200
+    assert job_response.json()["participant_count"] == participant_count
+
+    file_response = client.get(f"/api/v1.0/files/{job.file_id}/")
+    assert file_response.status_code == 200
+    assert file_response.json()["participant_count"] == 5
+    assert file_response.json()["ai_jobs"][0]["participant_count"] == participant_count
 
 
 def test_api_files_get_authentificated_non_creator_not_allowed():

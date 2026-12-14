@@ -209,6 +209,7 @@ class AiJobSerializer(serializers.ModelSerializer):
             "status",
             "failure_reason",
             "language",
+            "participant_count",
             "created_at",
             "updated_at",
             "docs_app_id",
@@ -220,6 +221,7 @@ class AiJobSerializer(serializers.ModelSerializer):
             "status",
             "failure_reason",
             "language",
+            "participant_count",
             "created_at",
             "updated_at",
             "docs_app_id",
@@ -270,6 +272,7 @@ class ListFileSerializer(serializers.ModelSerializer):
             "hard_deleted_at",
             "filename",
             "duration_seconds",
+            "participant_count",
             "upload_state",
             "audio_extraction_state",
             "lifecycle_state",
@@ -294,6 +297,7 @@ class ListFileSerializer(serializers.ModelSerializer):
             "hard_deleted_at",
             "filename",
             "duration_seconds",
+            "participant_count",
             "upload_state",
             "audio_extraction_state",
             "lifecycle_state",
@@ -389,12 +393,19 @@ class CreateFileSerializer(ListFileSerializer):
 
     class Meta:
         model = models.File
-        fields = [*ListFileSerializer.Meta.fields, "participant_count", "policy", "acl"]
+        fields = [*ListFileSerializer.Meta.fields, "policy", "acl"]
         read_only_fields = [
             *(
                 field
                 for field in ListFileSerializer.Meta.read_only_fields
-                if field not in {"filename", "duration_seconds", "source", "language"}
+                if field
+                not in {
+                    "filename",
+                    "duration_seconds",
+                    "participant_count",
+                    "source",
+                    "language",
+                }
             ),
             "policy",
             "acl",

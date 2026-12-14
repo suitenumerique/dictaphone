@@ -71,6 +71,7 @@ def test_api_files_list_format(settings):
     file = factories.FileFactory(
         title="item 1",
         creator=user,
+        participant_count=3,
     )
 
     # A file from another user should not appear
@@ -127,6 +128,7 @@ def test_api_files_list_format(settings):
             "mimetype": file.mimetype,
             "filename": file.filename,
             "duration_seconds": file.duration_seconds,
+            "participant_count": 3,
             "size": None,
             "audio_extraction_state": file.audio_extraction_state,
             "source": "unknown",
