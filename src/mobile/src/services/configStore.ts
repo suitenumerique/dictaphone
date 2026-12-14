@@ -18,6 +18,8 @@ const apiConfigSchema = z.object({
       host: z.string(),
     })
     .optional(),
+  recording_participant_count_enabled: z.boolean().optional(),
+  recording_max_participant_count: z.number().int().positive().optional(),
   audio_recording: z.object({
     upload_is_enabled: z.boolean(),
     max_size: z.number(),

@@ -6,6 +6,16 @@
     "skip": "Passer"
   },
   "home": {
+    "transcriptionSettings": "Paramètres de transcription",
+    "transcriptionLanguageDescription": "La langue la plus parlée dans l’enregistrement.",
+    "participantCount": {
+      "title": "Combien de personnes ont parlé ?",
+      "description": "Aide à distinguer les voix dans la transcription.",
+      "auto": "Auto",
+      "other": "Autre",
+      "skip": "Passer",
+      "continue": "Continuer"
+    },
     "record": "Démarrer",
     "stop": "Arrêter",
     "pause": "Pause",
@@ -146,6 +156,7 @@
       "retryFailed": "Relancer la transcription",
       "share": "Partager le fichier audio",
       "retryPending": "Changer la langue (en cours)",
+      "transcriptionSettingsPending": "Paramètres de transcription (en cours)",
       "renameTitle": "Renommer l'enregistrement",
       "renameDescription": "Choisissez un titre clair pour retrouver rapidement cet enregistrement.",
       "renamePlaceholder": "Titre de l'enregistrement",

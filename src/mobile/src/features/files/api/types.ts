@@ -35,6 +35,7 @@ export type ApiFileItem = {
   size: number // file size in bytes
   description: string | null
   duration_seconds: number
+  participant_count?: number | null
   ai_jobs: ApiAiJob[]
   original_file_file_delete_at: string // ISO datetime string
   will_auto_delete_at: string // ISO datetime string

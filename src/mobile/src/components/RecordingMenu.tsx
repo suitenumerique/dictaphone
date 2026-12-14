@@ -20,9 +20,9 @@ import { useRetryWithLanguageMutation } from '@/features/ai-jobs/api/fetch'
 import { useDeleteFile } from '@/features/files/api/deleteFile'
 import { usePartialUpdateFile } from '@/features/files/api/partialUpdateFile'
 import { getMainAiJobs } from '@/features/ai-jobs/utils/getMainAiJobs'
-import { RetryTranscriptModal } from '@/components/RetryTranscriptModal'
+import { TranscriptionOptionsModal } from '@/components/TranscriptionOptionsModal'
+import { useConfigStore } from '@/services/configStore'
 import { showRetryTranscriptResult } from '@/components/showRetryTranscriptResult'
-import { TRANSCRIPTION_LANGUAGES } from '@/features/ai-jobs/constants'
 import { AppText } from './AppText'
 import { colors } from './colors'
 import { ApiFileItem } from '@/features/files/api/types'
@@ -43,8 +43,6 @@ export default function RecordingMenu({
   const [isPopoverVisible, setIsPopoverVisible] = useState(false)
   const [isRenameModalVisible, setIsRenameModalVisible] = useState(false)
   const [isRetryModalVisible, setIsRetryModalVisible] = useState(false)
-  const [retryLanguage, setRetryLanguage] =
-    useState<TTranscriptionLanguage | null>(null)
 
   const [draftTitle, setDraftTitle] = useState(currentTitle)
   const [pendingRename, setPendingRename] = useState(false)
@@ -54,6 +52,9 @@ export default function RecordingMenu({
   const renameMutation = usePartialUpdateFile()
   const retryBlocked = useCooldown('transcriptionRetry').isBlocked
   const retryWithLanguageMutation = useRetryWithLanguageMutation()
+  const participantCountEnabled = useConfigStore(
+    (state) => state.config?.recording_participant_count_enabled
+  )
   const { lastAiJobTranscript } = useMemo(() => getMainAiJobs(aiJobs), [aiJobs])
   const hasTranscriptDocsLink = aiJobs.some(
     (job) => job.type === 'transcript' && Boolean(job.docs_app_id)
@@ -68,6 +69,9 @@ export default function RecordingMenu({
   )
   const isRetryDisabled = lastAiJobTranscript?.status === 'pending'
   const isTranscriptFailed = lastAiJobTranscript?.status === 'failed'
+  const pendingRetryLabelKey = participantCountEnabled
+    ? 'recordings.menu.transcriptionSettingsPending'
+    : 'recordings.menu.retryPending'
   const canRetry =
     recording.lifecycle_state === 'active' &&
     Boolean(lastAiJobTranscript?.id) &&
@@ -75,10 +79,6 @@ export default function RecordingMenu({
     !hasPendingTranscriptJob &&
     canRetryAiJob(lastAiJobTranscript) &&
     !retryBlocked
-  const disabledRetryLanguages =
-    lastAiJobTranscript?.status === 'success'
-      ? [lastAiJobTranscript.language]
-      : []
   const isBusy =
     deleteMutation.isPending ||
     renameMutation.isPending ||
@@ -172,7 +172,10 @@ export default function RecordingMenu({
   }, [fileId, renameMutation, sanitizedTitle, t])
 
   const onConfirmRetry = useCallback(
-    async (language: TTranscriptionLanguage) => {
+    async (
+      language: TTranscriptionLanguage,
+      participantCount?: number | null
+    ) => {
       if (!lastAiJobTranscript?.id) {
         return
       }
@@ -180,6 +183,7 @@ export default function RecordingMenu({
         const job = await retryWithLanguageMutation.mutateAsync({
           id: lastAiJobTranscript.id,
           language,
+          participantCount,
         })
         setIsRetryModalVisible(false)
         setIsPopoverVisible(false)
@@ -244,14 +248,6 @@ export default function RecordingMenu({
                 ]}
                 onPress={() => {
                   if (canRetry) {
-                    const availableLanguage = TRANSCRIPTION_LANGUAGES.find(
-                      (language) => !disabledRetryLanguages.includes(language)
-                    )
-                    setRetryLanguage(
-                      isTranscriptFailed
-                        ? lastAiJobTranscript.language
-                        : (availableLanguage ?? null)
-                    )
                     setPendingRetry(true)
                     setIsPopoverVisible(false)
                   }
@@ -269,10 +265,12 @@ export default function RecordingMenu({
                   style={styles.fixMarginBottom}
                 >
                   {isRetryDisabled
-                    ? t('recordings.menu.retryPending')
+                    ? t(pendingRetryLabelKey)
                     : isTranscriptFailed
                       ? t('recordings.menu.retryFailed')
-                      : t('recordings.menu.retry')}
+                      : participantCountEnabled
+                        ? t('home.transcriptionSettings')
+                        : t('recordings.menu.retry')}
                 </AppText>
               </Pressable>
             )}
@@ -360,16 +358,20 @@ export default function RecordingMenu({
           </KeyboardAvoidingView>
         </View>
       </Modal>
-      <RetryTranscriptModal
-        mode={isTranscriptFailed ? 'retry' : 'language'}
-        isVisible={isRetryModalVisible}
-        isPending={retryWithLanguageMutation.isPending}
-        selectedLanguage={retryLanguage}
-        onSelectLanguage={setRetryLanguage}
-        disabledLanguages={disabledRetryLanguages}
-        onClose={() => setIsRetryModalVisible(false)}
-        onRetry={onConfirmRetry}
-      />
+      {isRetryModalVisible && lastAiJobTranscript && (
+        <TranscriptionOptionsModal
+          mode={
+            participantCountEnabled || isTranscriptFailed
+              ? 'retry'
+              : 'changeLanguage'
+          }
+          previousJob={lastAiJobTranscript}
+          showParticipantCount={participantCountEnabled === true}
+          isPending={retryWithLanguageMutation.isPending}
+          onClose={() => setIsRetryModalVisible(false)}
+          onConfirm={onConfirmRetry}
+        />
+      )}
     </>
   )
 }

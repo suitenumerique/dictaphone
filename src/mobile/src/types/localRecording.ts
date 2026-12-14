@@ -4,6 +4,7 @@ import { TRANSCRIPTION_LANGUAGES } from '@/features/ai-jobs/constants'
 export const transcriptionLanguageSchema = z.enum(TRANSCRIPTION_LANGUAGES)
 
 export const uploadingStatusSchema = z.enum([
+  'awaiting_participant_count',
   'to_upload',
   'uploading',
   'failed',
@@ -18,6 +19,7 @@ export const recordingSchema = z.object({
   id: z.string(),
   title: z.string(),
   language: transcriptionLanguageSchema.default('fr'),
+  participantCount: z.number().int().positive().max(2_147_483_647).nullish(),
   uploadingStatus: uploadingStatusSchema,
   source: z.enum(['mobile_recording', 'mobile_file_upload']).optional(),
   fileName: z.string().optional(),

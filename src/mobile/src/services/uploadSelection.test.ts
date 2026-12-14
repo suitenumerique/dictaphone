@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LocalRecording } from '@/types/localRecording'
+import { restoreUploadAfterRestart } from './uploadRetry'
 import { selectRecordingToUpload } from './uploadSelection'
 
 const createRecording = (
@@ -35,6 +36,19 @@ describe('selectRecordingToUpload', () => {
       delayed
     )
   })
+  it('waits for the participant prompt and queues saved audio on restart', () => {
+    const awaitingCount = createRecording('awaiting-count', {
+      uploadingStatus: 'awaiting_participant_count',
+    })
+
+    expect(selectRecordingToUpload([awaitingCount])).toBeNull()
+    const restored = restoreUploadAfterRestart(awaitingCount)
+    expect(selectRecordingToUpload([restored])).toMatchObject({
+      id: awaitingCount.id,
+      uploadingStatus: 'to_upload',
+    })
+  })
+
   it('does not automatically resume a failed checkpoint', () => {
     const failed = createRecording('failed', {
       fileId: 'file-failed',

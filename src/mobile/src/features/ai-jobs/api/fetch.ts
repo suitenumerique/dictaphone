@@ -66,9 +66,11 @@ export const createInDocs = async (
 export const retryWithLanguage = async ({
   id,
   language,
+  participantCount,
 }: {
   id: string
   language: TTranscriptionLanguage
+  participantCount?: number | null
 }): Promise<ApiAiJob> => {
   if (!id) {
     throw new Error('Missing aiJob id')
@@ -78,6 +80,7 @@ export const retryWithLanguage = async ({
     method: 'POST',
     body: JSON.stringify({
       language,
+      participant_count: participantCount,
     }),
     rateLimitScope: 'transcriptionRetry',
   })

@@ -99,6 +99,7 @@ export const createFile = async ({
   wifiOnly = false,
   source,
   language,
+  participantCount = null,
 }: {
   file: FileSource
   durationSeconds: number
@@ -109,6 +110,7 @@ export const createFile = async ({
   wifiOnly?: boolean
   source: 'mobile_recording' | 'mobile_file_upload'
   language: TTranscriptionLanguage
+  participantCount?: number | null
 }): Promise<ApiFileItem> => {
   const effectiveUploadId = uploadId ?? createUploadId()
   const res = await fetchApi<ApiFileItem>(`/files/`, {
@@ -120,6 +122,7 @@ export const createFile = async ({
       created_at: createdAt,
       source,
       language,
+      participant_count: participantCount,
     }),
     rateLimitScope: 'upload',
   }).finally(() => {

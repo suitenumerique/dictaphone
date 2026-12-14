@@ -29,12 +29,14 @@ import { useLocalRecordings } from '@/features/recordings/hooks/useLocalRecordin
 import { deleteLocalRecordingFile } from '@/utils/localRecordingFile'
 import { AppText } from './AppText'
 import { colors } from './colors'
+import { TranscriptionOptionsModal } from './TranscriptionOptionsModal'
+import type { TTranscriptionLanguage } from '@/features/ai-jobs/api/types'
 import { useResetNavigationHistory } from '@/navigation/useRestNavigationHistory' // @ts-expect-error SVG
 import PauseIcon from '@/assets/icons/pause-recording.svg' // @ts-expect-error SVG
 import StopIcon from '@/assets/icons/stop-recording.svg' // @ts-expect-error SVG
 import PlayIcon from '@/assets/icons/resume-recording.svg'
 import { useConfigStore } from '@/services/configStore'
-import { useSettingsStore } from '@/services/storage'
+import { useRecordingsStore, useSettingsStore } from '@/services/storage'
 import { readBundledFileAsArrayBuffer } from '@/utils/fileUpload'
 import {
   concatSubAudioFiles,
@@ -283,6 +285,12 @@ export const AudioRecorder = () => {
     () => newTranscriptionLanguage ?? (appLanguage === 'en' ? 'en' : 'fr'),
     [appLanguage, newTranscriptionLanguage]
   )
+  const [promptLanguage, setPromptLanguage] =
+    useState<TTranscriptionLanguage | null>(null)
+  const participantPrompt = useRef<{
+    id: string
+    atMaxDuration: boolean
+  } | null>(null)
   const [recorderPhase, setRecorderPhase] = useState<RecorderPhase>('idle')
   const [shouldResetNavigation, setShouldResetNavigation] = useState(false)
   const [recordingTimeMs, setRecordingTimeMs] = useState(0)
@@ -538,12 +546,23 @@ export const AudioRecorder = () => {
 
     return () => {
       isMountedRef.current = false
+      // The audio was already saved. Leaving here is equivalent to skipping.
+      if (participantPrompt.current) {
+        useRecordingsStore
+          .getState()
+          .updateRecording(participantPrompt.current.id, {
+            participantCount: null,
+            uploadingStatus: 'to_upload',
+          })
+        participantPrompt.current = null
+      }
       stopAutoStopHaptics()
       void clearRecording({ updateState: false })
     }
   }, [clearRecording, stopAutoStopHaptics])
 
   usePreventRemove(isRecording, ({ data }) => {
+    if (participantPrompt.current) return
     Alert.alert(
       t('home.discardRecordingTitle'),
       t('home.discardRecordingMessage'),
@@ -782,6 +801,33 @@ export const AudioRecorder = () => {
     showRecordingNotification,
   ])
 
+  const finishStoppedRecording = useCallback(() => {
+    recordingStartDateTime.current = null
+    hasReachedMaxDuration.current = false
+    setRecordingTimeMs(0)
+    setRecorderPhaseState('idle')
+    setShouldResetNavigation(true)
+  }, [setRecorderPhaseState])
+
+  /** Release the saved recording to the queue with its transcription options. */
+  const finishParticipantPrompt = (
+    language: TTranscriptionLanguage,
+    participantCount: number | null
+  ) => {
+    const prompt = participantPrompt.current
+    if (!prompt) return
+    participantPrompt.current = null
+    useSettingsStore.getState().setNewTranscriptionLanguage(language)
+    useRecordingsStore.getState().updateRecording(prompt.id, {
+      language,
+      participantCount,
+      uploadingStatus: 'to_upload',
+    })
+    setPromptLanguage(null)
+    finishStoppedRecording()
+    if (prompt.atMaxDuration) showMaxDurationAlert()
+  }
+
   const onStopRecord = useCallback(async () => {
     const previousPhase = recorderPhaseRef.current
     if (!STOPPABLE_PHASES.has(previousPhase)) {
@@ -789,6 +835,7 @@ export const AudioRecorder = () => {
     }
 
     const wasPaused = previousPhase === 'paused'
+    const atMaxDuration = hasReachedMaxDuration.current
     const lifecycleToken = beginLifecycleAction('stopping')
 
     return enqueueSerializedNativeAudioAction(async () => {
@@ -851,6 +898,12 @@ export const AudioRecorder = () => {
           return false
         }
 
+        const promptForCount =
+          isCurrentLifecycle(lifecycleToken) &&
+          useConfigStore.getState().config
+            ?.recording_participant_count_enabled === true
+        // Persist the audio immediately. The queue only picks it up after the
+        // prompt resolves, or after a restart if the app closed during the prompt.
         addRecording({
           created_at: startedAt.toISOString(),
           duration_seconds: result.duration,
@@ -858,14 +911,19 @@ export const AudioRecorder = () => {
           title,
           id,
           language: selectedTranscriptionLanguage,
-          uploadingStatus: 'to_upload',
+          uploadingStatus: promptForCount
+            ? 'awaiting_participant_count'
+            : 'to_upload',
         })
 
-        recordingStartDateTime.current = null
-        hasReachedMaxDuration.current = false
-        setRecordingTimeMs(0)
-        setRecorderPhaseState('idle')
-        setShouldResetNavigation(true)
+        if (!isCurrentLifecycle(lifecycleToken)) return false
+        if (promptForCount) {
+          participantPrompt.current = { id, atMaxDuration }
+          setPromptLanguage(selectedTranscriptionLanguage)
+        } else {
+          finishStoppedRecording()
+          if (atMaxDuration) showMaxDurationAlert()
+        }
         return true
       } catch (error) {
         console.error('Failed to stop recording:', error)
@@ -877,10 +935,11 @@ export const AudioRecorder = () => {
     addRecording,
     beginLifecycleAction,
     deactivateAudioSession,
+    finishStoppedRecording,
     isCurrentLifecycle,
     setRecorderPhaseIfCurrent,
-    setRecorderPhaseState,
     selectedTranscriptionLanguage,
+    showMaxDurationAlert,
     t,
   ])
 
@@ -897,15 +956,9 @@ export const AudioRecorder = () => {
 
     hasReachedMaxDuration.current = true
 
-    onStopRecord()
-      .then((didStop) => {
-        if (didStop && isMountedRef.current) {
-          showMaxDurationAlert()
-        }
-      })
-      .catch((error) => {
-        console.error('Failed to stop recording at max duration:', error)
-      })
+    onStopRecord().catch((error) => {
+      console.error('Failed to stop recording at max duration:', error)
+    })
   }, [
     isPaused,
     isRecording,
@@ -913,7 +966,6 @@ export const AudioRecorder = () => {
     maxDurationSeconds,
     onStopRecord,
     recordingTimeMs,
-    showMaxDurationAlert,
   ])
 
   useEffect(() => {
@@ -978,6 +1030,14 @@ export const AudioRecorder = () => {
 
   return (
     <View style={styles.activeContainer}>
+      {promptLanguage && (
+        <TranscriptionOptionsModal
+          mode="recording"
+          initialLanguage={promptLanguage}
+          onClose={() => finishParticipantPrompt(promptLanguage, null)}
+          onConfirm={finishParticipantPrompt}
+        />
+      )}
       <View style={styles.statusSection}>
         <View style={styles.statusBadge}>
           {isPaused ? (

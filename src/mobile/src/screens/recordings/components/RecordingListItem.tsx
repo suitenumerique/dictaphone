@@ -44,9 +44,9 @@ import UploadProgress from '@/components/UploadProgress'
 import { AppText } from '@/components/AppText'
 import { colors } from '@/components/colors'
 import { useTranslation } from 'react-i18next'
-import { RetryTranscriptModal } from '@/components/RetryTranscriptModal'
+import { TranscriptionOptionsModal } from '@/components/TranscriptionOptionsModal'
+import { useConfigStore } from '@/services/configStore'
 import { showRetryTranscriptResult } from '@/components/showRetryTranscriptResult'
-import { TRANSCRIPTION_LANGUAGES } from '@/features/ai-jobs/constants'
 import {
   deleteBlockedRecording,
   retryRecordingUpload,
@@ -383,9 +383,10 @@ export function RecordingListItem({
 }: RecordingListItemProps) {
   const retryBlocked = useCooldown('transcriptionRetry').isBlocked
   const retryWithLanguageMutation = useRetryWithLanguageMutation()
+  const participantCountEnabled = useConfigStore(
+    (state) => state.config?.recording_participant_count_enabled
+  )
   const [isRetryModalVisible, setIsRetryModalVisible] = useState(false)
-  const [retryLanguage, setRetryLanguage] =
-    useState<TTranscriptionLanguage | null>(null)
   const [isSharingLocalFile, setIsSharingLocalFile] = useState(false)
   const remoteTranscriptJob =
     item.kind === 'remote'
@@ -425,14 +426,14 @@ export function RecordingListItem({
     if (!lastAiJobTranscript?.id || lastAiJobTranscript.status !== 'failed') {
       return
     }
-    setRetryLanguage(
-      TRANSCRIPTION_LANGUAGES.find((el) => el !== lastAiJobTranscript.language)!
-    )
     setIsRetryModalVisible(true)
   }, [])
 
   const handleRetry = useCallback(
-    async (language: TTranscriptionLanguage) => {
+    async (
+      language: TTranscriptionLanguage,
+      participantCount?: number | null
+    ) => {
       if (!remoteTranscriptJob?.id) {
         return
       }
@@ -440,6 +441,7 @@ export function RecordingListItem({
         const job = await retryWithLanguageMutation.mutateAsync({
           id: remoteTranscriptJob.id,
           language,
+          participantCount,
         })
         setIsRetryModalVisible(false)
         showRetryTranscriptResult(t, job)
@@ -640,15 +642,16 @@ export function RecordingListItem({
       >
         {card}
       </SwipeableRemoteRow>
-      <RetryTranscriptModal
-        mode="retry"
-        isVisible={isRetryModalVisible}
-        isPending={retryWithLanguageMutation.isPending}
-        selectedLanguage={retryLanguage}
-        onSelectLanguage={setRetryLanguage}
-        onClose={() => setIsRetryModalVisible(false)}
-        onRetry={handleRetry}
-      />
+      {isRetryModalVisible && remoteTranscriptJob && (
+        <TranscriptionOptionsModal
+          mode={'retry'}
+          previousJob={remoteTranscriptJob}
+          showParticipantCount={participantCountEnabled === true}
+          isPending={retryWithLanguageMutation.isPending}
+          onClose={() => setIsRetryModalVisible(false)}
+          onConfirm={handleRetry}
+        />
+      )}
     </>
   )
 }

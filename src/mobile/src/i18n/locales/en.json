@@ -6,6 +6,16 @@
     "skip": "Skip for now"
   },
   "home": {
+    "transcriptionSettings": "Transcription settings",
+    "transcriptionLanguageDescription": "The main language spoken in the recording.",
+    "participantCount": {
+      "title": "How many people spoke?",
+      "description": "Helps distinguish speakers in the transcript.",
+      "auto": "Auto",
+      "other": "Other",
+      "skip": "Skip",
+      "continue": "Continue"
+    },
     "record": "Record",
     "stop": "Stop",
     "pause": "Pause",
@@ -146,6 +156,7 @@
       "retryFailed": "Retry transcription",
       "share": "Share audio file",
       "retryPending": "Change language (in progress)",
+      "transcriptionSettingsPending": "Transcription settings (in progress)",
       "renameTitle": "Rename recording",
       "renameDescription": "Choose a clear title so you can find this recording quickly.",
       "renamePlaceholder": "Recording title",

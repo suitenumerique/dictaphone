@@ -13,6 +13,7 @@ export type ApiAiJob = {
   updated_at: string // ISO datetime string
   docs_app_id: string | null
   language: TTranscriptionLanguage
+  participant_count?: number | null
   processing_expected_end_at: string | null // ISO datetime string
 }
 
