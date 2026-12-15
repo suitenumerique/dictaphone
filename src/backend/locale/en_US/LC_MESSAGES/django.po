@@ -382,3 +382,7 @@ msgstr "English"
 #: dictaphone/settings.py:349
 msgid "French"
 msgstr "French"
+
+#: dictaphone/settings.py:350
+msgid "Dutch"
+msgstr "Dutch"

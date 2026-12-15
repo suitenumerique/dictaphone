@@ -1,0 +1,18 @@
+{
+  "title": "Je vergaderingen, automatisch getranscribeerd.",
+  "subtitle": "Transcripts neemt je fysieke vergaderingen op en genereert automatisch een gestructureerd verslag in Docs, met AI-transcriptie.",
+  "login": "Inloggen",
+  "license": "Tenzij anders vermeld, valt alle inhoud op deze site onder",
+  "introLasuiteAssistant": "Transcripts maakt deel uit van LaSuite Assistant, de AI-app van LaSuite.",
+  "discoverAssistant": "Ontdek AI Assistant",
+  "discoverAssistantAriaLabel": "Ontdek AI Assistant (nieuw venster)",
+  "discoverLaSuite": "Ontdek LaSuite",
+  "discoverLaSuiteAriaLabel": "Ontdek LaSuite (nieuw venster)",
+  "images": {
+    "appLogoAlt": "Transcripts",
+    "heroAlt": "Illustratie van Transcripts",
+    "example1Alt": "Voorbeeld 1 van de mobiele app van Transcripts",
+    "example2Alt": "Voorbeeld 2 van de mobiele app van Transcripts",
+    "example3Alt": "Voorbeeld 3 van de mobiele app van Transcripts"
+  }
+}

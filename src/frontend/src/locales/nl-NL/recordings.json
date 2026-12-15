@@ -1,0 +1,223 @@
+{
+  "title": "Transcripts",
+  "newRecording": "Nieuwe opname",
+  "myRecordings": "Mijn opnames",
+  "mySavedRecordings": "Mijn opgeslagen opnames",
+  "errorFetching": "Fout bij ophalen van opnames",
+  "noRecordings": "Je hebt nog geen opnames.",
+  "noRecordingsTrash": "Je hebt geen opnames in de prullenbak.",
+  "notFound": "Opname niet gevonden",
+  "deleted": "Verwijderd",
+  "subtitle": "Neem je fysieke vergaderingen op en bekijk je transcripties.",
+  "logoAlt": "Transcripts",
+  "uploadButtonAriaLabel": "Opnames uploaden",
+  "uploadInputAriaLabel": "Audio-opnames uploaden",
+  "metadata": {
+    "ariaLabel": "Metadata van opname",
+    "audioKeptUntil": "Audio-opname wordt bewaard tot {{value, formatDate}}",
+    "fileKeptUntil": "Transcriptie wordt bewaard tot {{value, formatDate}}",
+    "dataPolicyTooltip": "Je opnames worden {{originalDataKeptFor}} dagen op onze servers bewaard. De transcripties (tekst) worden {{transcriptDataKeptFor}} dagen bewaard. Dit beleid geldt voor nieuwe opnames en kan afwijken voor oudere opnames."
+  },
+  "audioExtraction": {
+    "pending": "Audio voorbereiden",
+    "extracting": "Audio converteren",
+    "transcriptPending": "We verwerken je audio eerst voordat de transcriptie kan beginnen. Dit duurt meestal enkele seconden tot enkele minuten.",
+    "failed": "Ongeldig audiobestand",
+    "failedDescription": "We konden de audio niet uit het bestand halen; het is mogelijk beschadigd.",
+    "failedAriaLabel": "Audio-extractie mislukt"
+  },
+  "createInDocsModal": {
+    "title": "Je Docs-document wordt aangemaakt",
+    "description": "Even geduld terwijl je transcriptie aan Docs wordt toegevoegd."
+  },
+  "uploadTooltip": {
+    "title": "Bestanden uploaden",
+    "supportedFormats": "Ondersteunde formaten: {{formats, list}}",
+    "noSupportedFormats": "geen",
+    "maxFileSize": "Maximale bestandsgrootte: {{maxSize}}",
+    "maxDuration": "Maximale bestandsduur: {{duration, formatDuration}}"
+  },
+  "recovery": {
+    "blockNewRecordingAlert": "Een opname is nog niet overgedragen en staat nog lokaal opgeslagen. Draag haar over of verwijder haar voordat je een nieuwe opname start."
+  },
+  "localQueue": {
+    "damaged": "Deze opname kon niet worden hersteld.",
+    "actionError": "Kon deze opname niet openen. Mogelijk wordt ze in een ander tabblad gebruikt. Probeer het opnieuw.",
+    "title": "Lokale opnames die wachten op upload",
+    "description": "Deze opnames staan nog in deze browser opgeslagen.",
+    "recordingLabel": "Opname {{value, formatDateTimeStatic}}",
+    "tooltip": {
+      "notUploaded": "Opname is nog niet geüpload",
+      "failedToUpload": "Uploaden is mislukt; probeer het opnieuw of download de opname om haar later te uploaden.",
+      "interrupted": "De opname is abrupt onderbroken. Je kunt proberen het opgeslagen deel opnieuw te uploaden."
+    },
+    "uploadFailed": "Upload mislukt.",
+    "confirmDiscard": "Deze lokale opname verwijderen? (ze gaat voorgoed verloren)",
+    "actions": {
+      "downloadOriginal": "Origineel bestand downloaden",
+      "upload": "Uploaden",
+      "retry": "Opnieuw proberen",
+      "retryAriaLabel": "Deze opname opnieuw uploaden",
+      "download": "Downloaden",
+      "discard": "Verwijderen"
+    }
+  },
+  "list": {
+    "title": "Mijn opnames",
+    "titleTrash": "Prullenbak",
+    "trashInfo": "Bestanden worden na 30 dagen permanent verwijderd",
+    "openRecording": "Opname {{title}} openen",
+    "ariaLabelTable": "Lijst met opnames",
+    "paginationAriaLabel": "Paginering van opnames",
+    "paginationPreviousAriaLabel": "Naar vorige pagina",
+    "paginationNextAriaLabel": "Naar volgende pagina",
+    "loadMore": "Meer laden",
+    "loadingMore": "Laden..."
+  },
+  "actions": {
+    "cta": "Acties",
+    "moreOptionsAriaLabel": "Meer opties voor {{title}}",
+    "delete": {
+      "label": "Verwijderen",
+      "success": "Opname verwijderd",
+      "error": "Verwijderen van opname mislukt"
+    },
+    "deleteModal": {
+      "title": "Opname verwijderen",
+      "description": "Weet je zeker dat je deze opname en de bijbehorende transcriptie wilt verwijderen?",
+      "descriptionWithDocsLink": "Weet je zeker dat je deze opname en de bijbehorende transcriptie wilt verwijderen? De transcriptie die naar Docs is geëxporteerd, blijft beschikbaar in Docs."
+    },
+    "restore": {
+      "label": "Herstellen",
+      "success": "Opname hersteld",
+      "error": "Herstellen van opname mislukt"
+    },
+    "rename": {
+      "label": "Naam wijzigen",
+      "success": "Naam van opname gewijzigd",
+      "error": "Naam van opname wijzigen mislukt"
+    },
+    "retry": {
+      "label": "Opnieuw proberen",
+      "success": "Generatie opnieuw gestart",
+      "error": "Opnieuw starten van generatie mislukt",
+      "disabledPendingLabel": "Opnieuw proberen (bezig)"
+    },
+    "changeLanguage": {
+      "label": "Taal wijzigen",
+      "subLabel": "Verwerkt de opname opnieuw",
+      "success": "Nieuwe transcriptie aangevraagd",
+      "error": "Wijzigen van de transcriptietaal mislukt"
+    },
+    "export": {
+      "label": "Exporteren",
+      "success": "Transcriptie geëxporteerd",
+      "error": "Exporteren van transcriptie mislukt"
+    },
+    "deletePermanently": {
+      "label": "Permanent verwijderen",
+      "success": "Opname permanent verwijderd",
+      "error": "Permanent verwijderen van opname mislukt"
+    },
+    "renameModal": {
+      "title": "Naam van opname wijzigen",
+      "label": "Nieuwe titel",
+      "placeholder": "Voer een nieuwe titel in"
+    },
+    "retryModal": {
+      "title": "Transcriptie opnieuw genereren",
+      "description": "Kies een taal voor de nieuwe generatie.",
+      "mainAction": "Opnieuw proberen"
+    },
+    "changeLanguageModal": {
+      "title": "Taal wijzigen",
+      "description": "Kies een taal om deze opname in te transcriberen.",
+      "selectLangLabel": "Taal",
+      "languageOptions": {
+        "en": "Engels",
+        "fr": "Frans",
+        "de": "Duits",
+        "nl": "Nederlands"
+      },
+      "extra": "Opnieuw verwerken duurt een paar minuten en vervangt de huidige transcriptie.",
+      "mainAction": "Transcriberen"
+    },
+    "exportModal": {
+      "title": "Transcriptie exporteren",
+      "description": "Kies een formaat.",
+      "formatLabel": "Formaat",
+      "submit": "Exporteren",
+      "formatOptions": {
+        "markdown": "Markdown",
+        "srt": "Ondertitels (srt) - Bèta",
+        "json": "Ruwe json"
+      }
+    }
+  },
+  "transcript": {
+    "title": "Transcriptie",
+    "segmentsAriaLabel": "Transcriptiesegmenten",
+    "segmentSeekAriaLabel": "Ga naar {{timestamp}} ({{speaker}})",
+    "noSpeaker": "Onbekende spreker",
+    "openInDocsCta": "Openen in Docs",
+    "createInDocsError": "Kan het Docs-document nu niet aanmaken. Probeer het opnieuw.",
+    "openInDocsError": "Kan het Docs-document nu niet openen. Probeer het opnieuw.",
+    "copySuccess": "Transcriptie naar klembord gekopieerd",
+    "copyError": "Kopiëren van transcriptie naar klembord mislukt",
+    "status": {
+      "pending": "Transcriptie wordt nog gegenereerd",
+      "failed": "Genereren van transcriptie mislukt",
+      "empty": "Transcriptie is leeg",
+      "processing": "Verwerken ∼ {{value}}",
+      "processingLong": "De transcriptie wordt gegenereerd en is over ongeveer <1>{{value}}</1> beschikbaar."
+    },
+    "statusPreview": {
+      "pending": "Transcriptie in behandeling",
+      "failed": "Transcriptiefout",
+      "success": "Transcriptie succesvol gegenereerd"
+    },
+    "speaker": "Spreker"
+  },
+  "summary": {
+    "title": "Samenvatting (bèta)",
+    "status": {
+      "pending": "Samenvatting wordt nog gegenereerd.",
+      "failed": "Genereren van samenvatting mislukt.",
+      "empty": "Samenvatting is leeg.",
+      "notStarted": "Samenvatting is nog niet beschikbaar."
+    },
+    "statusPreview": {
+      "pending": "Samenvatting in behandeling",
+      "failed": "Samenvattingsfout",
+      "success": "Samenvatting succesvol gegenereerd"
+    }
+  },
+  "player": {
+    "player": "Audiospeler",
+    "progressControl": "Voortgangsregeling audio",
+    "volumeControl": "Volumeregeling",
+    "play": "Afspelen",
+    "pause": "Pauzeren",
+    "rewind": "Terugspoelen",
+    "forward": "Vooruitspoelen",
+    "speed1": "Afspeelsnelheid instellen op 1x (momenteel 2x)",
+    "speed15": "Afspeelsnelheid instellen op 1,5x (momenteel 1x)",
+    "speed2": "Afspeelsnelheid instellen op 2x (momenteel 1,5x)",
+    "download": "Downloaden",
+    "previous": "Vorige",
+    "next": "Overslaan",
+    "loop": "Herhalen uitschakelen",
+    "loopOff": "Herhalen inschakelen",
+    "volume": "Dempen",
+    "volumeMute": "Dempen opheffen"
+  },
+  "failures": {
+    "tooLong": "Deze audio is te lang om te transcriberen.",
+    "tooLongDescription": "De maximale audioduur is {{duration}}. Verkort de audio en dien haar opnieuw in.",
+    "quota": "Limiet voor transcriptie-audio bereikt.",
+    "quotaDescription": "De dienst staat je account toe om in een rolling periode van 24 uur maximaal {{hours}} uur audio in te dienen, inclusief nieuwe pogingen. Probeer het later opnieuw wanneer er weer ruimte is.",
+    "quotaWithoutLimit": "De door de dienst ingestelde limiet voor transcriptie-audio voor je account is bereikt. Probeer het later opnieuw wanneer er weer ruimte is.",
+    "faq": "Lees de FAQ",
+    "tooLongFaqUrl": "https://docs.numerique.gouv.fr/docs/95fcf4c6-09bf-43ec-bb78-5fd9de6be712/#1bcb3602-6b40-433b-a23f-c9cde224f5ce"
+  }
+}

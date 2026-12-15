@@ -1,0 +1,43 @@
+{
+  "actions": {
+    "cancel": "Annuleren",
+    "delete": "Verwijderen",
+    "back": "Terug",
+    "copy": "Kopiëren",
+    "copyText": "Tekst kopiëren"
+  },
+  "utils": {
+    "formatDate": "{{value, formatDate}}",
+    "formatDateTime": "{{value, formatDateTime}}",
+    "formatDateTimeStatic": "{{value, formatDateTimeStatic}}",
+    "duration": "{{duration, formatDuration}}",
+    "durationLong": "{{duration, formatDurationLong}}"
+  },
+  "dates": {
+    "tomorrow": "Morgen",
+    "today": "Vandaag",
+    "yesterday": "Gisteren",
+    "todayAt": "Vandaag om",
+    "yesterdayAt": "Gisteren om",
+    "at": "om"
+  },
+  "rateLimit": {
+    "title": "Limiet voor serververzoeken bereikt",
+    "waitUntil": "Je kunt het opnieuw proberen na {{time}}.",
+    "tryLater": "Probeer het later opnieuw.",
+    "ready": "Je kunt het nu opnieuw proberen.",
+    "retry": "Opnieuw proberen",
+    "scopes": {
+      "upload": "Limiet voor serververzoeken bereikt. Uploads zijn tijdelijk gepauzeerd.",
+      "transcriptionRetry": "Limiet voor serververzoeken bereikt. Nieuwe transcriptiepogingen zijn tijdelijk gepauzeerd.",
+      "docsCreate": "Limiet voor serververzoeken bereikt. Documenten aanmaken is tijdelijk gepauzeerd.",
+      "aiResult": "Limiet voor serververzoeken bereikt. Transcripties en samenvattingen laden is tijdelijk gepauzeerd."
+    }
+  },
+  "restricted": {
+    "title": "Toegang geweigerd",
+    "defaultMessage": "Je account is niet gemachtigd om Transcripts te gebruiken.",
+    "home": "Start",
+    "documentation": "Meer informatie over toegangsvereisten (opent in een nieuw tabblad)"
+  }
+}

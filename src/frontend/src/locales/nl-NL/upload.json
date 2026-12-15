@@ -1,0 +1,46 @@
+{
+  "cta": "Opnames overdragen",
+  "title": "Opnames overdragen",
+  "duration": "Duur: {{duration, formatDuration}}",
+  "maxDuration": "Maximale duur: {{maxDuration, formatDuration}}",
+  "maxFileSize": "Maximale bestandsgrootte: {{value}}",
+  "dragAndDropLabel": "Sleep audiobestanden hierheen of klik om bestanden te selecteren.",
+  "removeFileTooltip": "Bestand uit het uploadproces verwijderen",
+  "uploadFilesCta": "Bestanden uploaden",
+  "errors": {
+    "unsupportedMimeType": "Niet-ondersteund bestandstype: {{mimeType}}",
+    "unsupportedExtension": "Niet-ondersteunde bestandsextensie: {{extension}}",
+    "tooLarge": "Bestandsgrootte overschrijdt de limiet: {{value}}",
+    "tooLong": "Audioduur ({{duration, formatDuration}}) overschrijdt de limiet ({{maxDuration, formatDuration}}).",
+    "unrecognizedAudio": "Audiobestand niet herkend; het is mogelijk beschadigd. Je kunt proberen het eerst naar ogg te converteren (bijvoorbeeld met ffmpeg).",
+    "uploadFailed": "Upload mislukt"
+  },
+  "uploader": {
+    "toast": "Sleep je bestanden hierheen om ze over te dragen",
+    "steps": {
+      "preparing": "Overdracht voorbereiden...",
+      "none": "Geen bestanden geselecteerd voor overdracht",
+      "upload_files": "Bestanden uploaden",
+      "done": "Klaar"
+    },
+    "files": {
+      "description_one": "{{count}} bestand wordt overgedragen",
+      "description_other": "{{count}} bestanden worden overgedragen",
+      "description_done_one": "{{count}} bestand overgedragen",
+      "description_done_other": "{{count}} bestanden overgedragen"
+    }
+  },
+  "fileLimit": {
+    "title": "Opnamelimiet bereikt",
+    "description": "Je hebt {{limit}} opnames bereikt. Verwijder er enkele om meer te kunnen uploaden.",
+    "manageRecordings": "Mijn opnames beheren"
+  },
+  "rateLimit": {
+    "title": "Uploads gepauzeerd",
+    "resume": "Uploads hervatten",
+    "paused": "Uploads gepauzeerd",
+    "keepOpen": "Houd de app open totdat de uploads zijn voltooid. Selecteer na het herladen de niet-voltooide bestanden opnieuw.",
+    "saved": "Je browseropname blijft op dit apparaat bewaard.",
+    "finalizing": "Audio geüpload; wachten om de upload te voltooien."
+  }
+}
