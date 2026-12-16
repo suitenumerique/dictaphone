@@ -69,7 +69,7 @@ def test_api_users_list_query_email(settings):
     and filter by email.
     """
     settings.ALLOW_UNSECURE_USER_LISTING = True
-    user = factories.UserFactory()
+    user = factories.UserFactory(email="requester@example.com")
 
     client = APIClient()
     client.force_login(user)
