@@ -113,6 +113,25 @@ services:
     depends_on:
       - app-dev
 
+  celery-transcription-dev:
+    extends:
+      service: celery-dev
+    command: ["celery", "-A", "dictaphone.celery_app", "worker", "-l", "INFO", "--concurrency=1", "--prefetch-multiplier=1", "-Q", "dictaphone-transcription"]
+    environment:
+      TRANSCRIPTION_SERVICE_BASE_URL: http://transcription-service-mock:8000/v1
+    depends_on:
+      - app-dev
+      - transcription-service-mock
+
+  transcription-service-mock:
+    image: dictaphone:backend-development
+    command: ["python", "-m", "demo.transcription_service_mock"]
+    volumes:
+      - ./src/backend:/app:ro
+      - /app/.venv
+    depends_on:
+      - app-dev
+
   audio-extractor-dev:
     build:
       context: .
