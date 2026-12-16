@@ -339,6 +339,22 @@ class Base(Configuration):
     AI_SUMMARY_ENABLED = values.BooleanValue(
         True, environ_name="AI_SUMMARY_ENABLED", environ_prefix=None
     )
+    EXPERIMENTAL_DIRECT_TRANSCRIPTION = values.BooleanValue(False, environ_prefix=None)
+    TRANSCRIPTION_SERVICE_BASE_URL = values.Value("", environ_prefix=None)
+    TRANSCRIPTION_SERVICE_API_KEY = SecretFileValue("", environ_prefix=None)
+    TRANSCRIPTION_SERVICE_ASR_MODEL = values.Value(
+        "openai/whisper-large-v3", environ_prefix=None
+    )
+    TRANSCRIPTION_SERVICE_RESPONSE_FORMAT = values.Value(
+        "diarized_json", environ_prefix=None
+    )
+    TRANSCRIPTION_SERVICE_CONNECT_TIMEOUT = values.PositiveIntegerValue(
+        60, environ_prefix=None
+    )
+    TRANSCRIPTION_SERVICE_READ_TIMEOUT = values.PositiveIntegerValue(
+        600, environ_prefix=None
+    )
+
     AI_WEBHOOK_API_KEY = SecretFileValue(
         "", environ_name="AI_WEBHOOK_API_KEY", environ_prefix=None
     )

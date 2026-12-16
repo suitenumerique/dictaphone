@@ -30,9 +30,12 @@ app.config_from_object("django.conf:settings", namespace="CELERY")
 
 # Load task modules from all registered Django apps.
 app.autodiscover_tasks()
-# The file tasks live in a module below the conventional ``tasks.py`` name.
-# Import the backend file and mail task modules explicitly.
-app.conf.imports = ("core.tasks.file", "core.tasks.mail")
+# Import the worker modules explicitly because the tasks live in a package.
+app.conf.imports = (
+    "core.tasks.file",
+    "core.tasks.mail",
+    "core.tasks.direct_transcription",
+)
 
 
 def get_release():

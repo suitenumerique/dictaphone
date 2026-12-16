@@ -6,7 +6,7 @@ import json
 import logging
 from datetime import timedelta
 from math import ceil
-from time import perf_counter_ns
+from time import perf_counter_ns, time
 from urllib.parse import urljoin
 
 from django.conf import settings
@@ -15,11 +15,17 @@ from django.db.models import Max, Sum
 from django.utils import timezone
 
 import requests as requests_lib
+from kombu.exceptions import KombuError
 from lasuite.future.logging import audit
 from pydantic import ValidationError
 
 from core import analytics
-from core.auditing import file_target, log_service_call, outbound_request_id
+from core.auditing import (
+    audit_direct_transcription,
+    file_target,
+    log_service_call,
+    outbound_request_id,
+)
 from core.configuration import get_profile_for_email
 from core.external_sources import fetch_external_source
 from core.models import (
@@ -31,6 +37,7 @@ from core.models import (
     AudioJobStatusChoices,
     File,
     FileLifecycleStateChoices,
+    TranscriptionRoute,
     TranscriptionUsage,
 )
 from core.object_storage import (
@@ -39,7 +46,12 @@ from core.object_storage import (
 )
 from core.payloads import PayloadLimitExceeded, read_response, result_limit
 from core.storage import get_storage_for_object
-from core.tasks.constants import BACKEND_QUEUE
+from core.tasks import transcription_service
+from core.tasks.constants import (
+    BACKEND_QUEUE,
+    DIRECT_TRANSCRIPTION_TASK,
+    TRANSCRIPTION_QUEUE,
+)
 from core.tasks.mail import send_transcription_ready_email
 from core.tasks.retry import build_retry_task_options
 from core.utils import (
@@ -261,6 +273,74 @@ def _reserve_transcription_audio(ai_job):
     return True
 
 
+def _transcription_route(job):
+    """Choose a route once; retries and fallback use the persisted decision."""
+    if job.transcription_route:
+        return job.transcription_route
+    if (
+        settings.EXPERIMENTAL_DIRECT_TRANSCRIPTION
+        or analytics.is_user_feature_flag_enabled(
+            job.file.creator,
+            analytics.UserFeatureFlag.EXPERIMENTAL_DIRECT_TRANSCRIPTION,
+        )
+    ):
+        return TranscriptionRoute.DIRECT
+    return TranscriptionRoute.STANDARD
+
+
+@transaction.atomic
+def _queue_direct_transcription(job):
+    """Publish under the routing lock so the worker reads the committed route."""
+    # Roll back the route on broker errors while retaining the quota reservation.
+    job.transcription_route = TranscriptionRoute.DIRECT
+    job.save(update_fields=["transcription_route", "updated_at"])
+    try:
+        task = app.signature(
+            DIRECT_TRANSCRIPTION_TASK,
+            args=(str(job.pk), time()),
+            queue=TRANSCRIPTION_QUEUE,
+        ).apply_async()
+    except KombuError:
+        audit_direct_transcription(
+            job, "enqueue", outcome=audit.Outcome.FAILURE, error="broker_error"
+        )
+        # The submission task and manual retry view already retry transport errors.
+        raise requests_lib.RequestException(
+            "Direct transcription enqueue failed"
+        ) from None
+
+    def report_enqueue():
+        audit_direct_transcription(job, "enqueue", task_id=task.id)
+        transcription_service.capture(
+            job, analytics.AnalyticsEvent.TRANSCRIPT_REQUEST, task.id
+        )
+
+    transaction.on_commit(report_enqueue, robust=True)
+
+
+def _admit_transcription(job, route):
+    """Apply the same audio and quota checks to both routes."""
+    try:
+        _validate_transcription_audio(job.file, job.validated_audio_job)
+    except ValueError:
+        if route == TranscriptionRoute.DIRECT:
+            audit_direct_transcription(
+                job, "admit", outcome=audit.Outcome.DENIED, error="audio_unavailable"
+            )
+        raise
+    if not _duration_is_allowed(job.file):
+        job.mark_failed(AiJobFailureReasonChoices.AUDIO_TOO_LONG)
+        logger.warning("File duration exceeds maximum allowed")
+    elif _reserve_transcription_audio(job):
+        return True
+
+    if route == TranscriptionRoute.DIRECT:
+        audit_direct_transcription(
+            job, "admit", outcome=audit.Outcome.DENIED, error=job.failure_reason
+        )
+    return False
+
+
 # Build retry options separately for each task: Celery mutates the nested
 # ``retry_kwargs`` dictionary when it computes a backoff countdown.
 @app.task(
@@ -287,6 +367,7 @@ def call_transcribe_service(ai_job_id):
         if (
             ai_job.remote_job_id is not None
             or ai_job.status != AiJobStatusChoices.PENDING
+            or ai_job.transcription_route == TranscriptionRoute.DIRECT
         ):
             return ai_job.id
 
@@ -294,15 +375,17 @@ def call_transcribe_service(ai_job_id):
         validation = ai_job.validated_audio_job
         submission_started_at = perf_counter_ns()
         try:
-            _validate_transcription_audio(file, validation)
-            if not _duration_is_allowed(file):
-                ai_job.mark_failed(AiJobFailureReasonChoices.AUDIO_TOO_LONG)
-                logger.warning("File duration exceeds maximum allowed")
+            route = _transcription_route(ai_job)
+            if not _admit_transcription(ai_job, route):
                 return ai_job.id
 
-            if not _reserve_transcription_audio(ai_job):
+            if route == TranscriptionRoute.DIRECT:
+                _queue_direct_transcription(ai_job)
                 return ai_job.id
 
+            if not ai_job.transcription_route:
+                ai_job.transcription_route = route
+                ai_job.save(update_fields=["transcription_route", "updated_at"])
             source_url = generate_download_object_url(
                 validation.source_job.output_object,
                 expires_in=60 * 60 * 24,
@@ -460,9 +543,12 @@ def _submit_summary_job(ai_summary_job, ai_transcript_job, transcript):
     logger.info("Summary job created for file %s", file.id)
 
 
-def _complete_ai_job(job_id, content, content_type, *, request_id, started_at_ns):
-    """Publish a pending job under lock, returning False if it is no longer pending.
+def _complete_ai_job(
+    job_id, content, *, request_id, started_at_ns, transcription_model=""
+):
+    """Publish a pending job under lock and record the model for direct results.
 
+    Return False if the job is terminal or a direct attempt already fell back.
     Audit success on commit and publication errors after rollback, then re-raise.
     """
     audit_fields = None
@@ -473,14 +559,28 @@ def _complete_ai_job(job_id, content, content_type, *, request_id, started_at_ns
                 .filter(pk=job_id, status=AiJobStatusChoices.PENDING)
                 .first()
             )
-            if job is None:
+            if job is None or (
+                transcription_model
+                and job.transcription_route != TranscriptionRoute.DIRECT
+            ):
                 return False
             # Capture fields before writes so auditing needs no queries after rollback.
-            audit_fields = _result_publication_audit_fields(job, request_id)
+            audit_fields = _result_publication_audit_fields(
+                job, request_id, method="POST" if transcription_model else "GET"
+            )
+            content_type = (
+                "application/json"
+                if job.type == AiJobTypeChoices.TRANSCRIPT
+                else "text/plain"
+            )
             store_result(job.result_object, content, content_type)
             job.status = AiJobStatusChoices.SUCCESS
             job.failure_reason = ""
-            job.save(update_fields=["status", "failure_reason", "updated_at"])
+            update_fields = ["status", "failure_reason", "updated_at"]
+            if transcription_model:
+                job.transcription_model = transcription_model
+                update_fields.append("transcription_model")
+            job.save(update_fields=update_fields)
             transaction.on_commit(
                 lambda: _audit_result_publication(audit_fields, started_at_ns),
                 robust=True,
@@ -492,11 +592,11 @@ def _complete_ai_job(job_id, content, content_type, *, request_id, started_at_ns
     return True
 
 
-def _result_publication_audit_fields(job, request_id):
+def _result_publication_audit_fields(job, request_id, *, method="GET"):
     """Snapshot the request, file target, and job identifiers for the audit event."""
     return {
         "request": audit.RequestContext(
-            request_id=request_id, method="GET" if request_id else None
+            request_id=request_id, method=method if request_id else None
         ),
         "target": file_target(job.file),
         "ai_job_id": str(job.pk),
@@ -570,7 +670,6 @@ def handle_transcript_received(remote_job_id, url: str | None):
     if not _complete_ai_job(
         ai_transcript_job.pk,
         content,
-        "application/json",
         request_id=request_id,
         started_at_ns=processing_started_at,
     ):
@@ -581,6 +680,12 @@ def handle_transcript_received(remote_job_id, url: str | None):
         redact_url(url),
     )
 
+    _after_transcript_stored(ai_transcript_job, transcript, content)
+
+
+def _after_transcript_stored(ai_transcript_job, transcript, content):
+    """Run the usual Dictaphone follow-ups for either transcription route."""
+    file = ai_transcript_job.file
     analytics.capture_event(
         analytics.AnalyticsEvent.TRANSCRIPT_GENERATION_SUCCESS,
         user=ai_transcript_job.file.creator,
@@ -668,7 +773,6 @@ def store_summary(remote_job_id, url):
     if _complete_ai_job(
         ai_summary_job.pk,
         content,
-        "text/plain",
         request_id=request_id,
         started_at_ns=processing_started_at,
     ):

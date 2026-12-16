@@ -11,5 +11,8 @@ class AnalyticsEvent(StrEnum):
     FILES_LISTED = "files_listed"
     TRANSCRIPT_GENERATION_SUCCESS = "transcript_generation_success"
     TRANSCRIPT_GENERATION_FAILURE = "transcript_generation_failure"
+    TRANSCRIPT_REQUEST = "transcript-request"
+    TRANSCRIPT_SUCCESS = "transcript-success"
+    TRANSCRIPT_FAILURE = "transcript-failure"
     AUDIO_EXTRACTION_SUCCESS = "audio_extraction_success"
     AUDIO_EXTRACTION_FAILURE = "audio_extraction_failure"

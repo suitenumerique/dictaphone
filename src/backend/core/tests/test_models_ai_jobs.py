@@ -54,7 +54,7 @@ def test_models_ai_job_failure_rejects_unrecognized_reason():
     assert job.failure_reason == ""
 
 
-def test_models_ai_job_to_markdown_transcript_formats_whisperx_response():
+def test_models_ai_job_to_markdown_groups_segments_by_speaker():
     """Transcript markdown should group contiguous segments by speaker."""
     ai_job = factories.AiFileJobFactory(
         type=AiJobTypeChoices.TRANSCRIPT,

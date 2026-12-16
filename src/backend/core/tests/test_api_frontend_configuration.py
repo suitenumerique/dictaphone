@@ -99,7 +99,8 @@ def test_frontend_configuration_caches_posthog_flags_for_each_user(posthog, sett
     }
     cache.clear()
     evaluate = posthog.return_value.evaluate_flags
-    evaluate.return_value.get_flag.side_effect = [True, False]
+    direct_flag = UserFeatureFlag.EXPERIMENTAL_DIRECT_TRANSCRIPTION
+    evaluate.return_value.get_flag.side_effect = [True, False, False, False]
 
     client = Client()
     url = "/api/v1.0/config/"
@@ -111,12 +112,12 @@ def test_frontend_configuration_caches_posthog_flags_for_each_user(posthog, sett
         client.force_login(first_user)
         assert client.get(url).json()["recording_participant_count_enabled"] is True
         evaluate.assert_called_once_with(
-            str(first_user.pk), flag_keys=[PARTICIPANT_COUNT_FLAG]
+            str(first_user.pk), flag_keys=[PARTICIPANT_COUNT_FLAG, direct_flag]
         )
         client.force_login(second_user)
         assert client.get(url).json()["recording_participant_count_enabled"] is False
         evaluate.assert_called_with(
-            str(second_user.pk), flag_keys=[PARTICIPANT_COUNT_FLAG]
+            str(second_user.pk), flag_keys=[PARTICIPANT_COUNT_FLAG, direct_flag]
         )
         client.force_login(first_user)
         assert client.get(url).json()["recording_participant_count_enabled"] is True

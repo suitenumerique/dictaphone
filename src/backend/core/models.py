@@ -1105,12 +1105,24 @@ class AiJobFailureReasonChoices(models.TextChoices):
     UNKNOWN_FAILURE = "UNKNOWN_FAILURE", _("Unknown failure")
 
 
+class TranscriptionRoute(models.TextChoices):
+    """Persist the routing decision before handing a transcript to a worker."""
+
+    STANDARD = "standard", _("Standard")
+    DIRECT = "direct", _("Direct")
+    FALLBACK = "fallback", _("Fallback")
+
+
 class AiFileJob(BaseModel):
     """
     A job that is run to process an audio file.
     """
 
     remote_job_id = models.CharField(max_length=255, unique=True, null=True, blank=True)
+    transcription_route = models.CharField(
+        max_length=8, choices=TranscriptionRoute.choices, blank=True, default=""
+    )
+    transcription_model = models.CharField(max_length=255, blank=True, default="")
     type = models.CharField(
         max_length=25,
         choices=AiJobTypeChoices.choices,

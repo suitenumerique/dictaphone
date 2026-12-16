@@ -610,6 +610,7 @@ dependencies = [
     { name = "python-magic" },
     { name = "redis" },
     { name = "requests" },
+    { name = "requests-toolbelt" },
     { name = "sentry-sdk" },
     { name = "whitenoise" },
 ]
@@ -684,6 +685,7 @@ requires-dist = [
     { name = "python-magic", specifier = "==0.4.27" },
     { name = "redis", specifier = "==5.3.1" },
     { name = "requests", specifier = "==2.34.2" },
+    { name = "requests-toolbelt", specifier = "==1.0.0" },
     { name = "responses", marker = "extra == 'dev'", specifier = "==0.26.2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.16.9" },
     { name = "sentry-sdk", specifier = "==2.71.0" },

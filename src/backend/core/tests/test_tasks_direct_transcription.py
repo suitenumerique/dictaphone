@@ -1,0 +1,189 @@
+"""Verify routing, result publication, fallback, and safe direct telemetry."""
+
+import json
+from time import time
+from unittest.mock import Mock, patch
+
+import pytest
+import responses
+from kombu.exceptions import OperationalError
+from lasuite.future.logging.audit.testing import capture_audit, find_events
+
+from core import factories
+from core.analytics import AnalyticsEvent, UserFeatureFlag
+from core.models import (
+    AiJobStatusChoices,
+    FileAudioExtractionStateChoices,
+    TranscriptionRoute,
+    TranscriptionUsage,
+)
+from core.tasks import transcription_service
+from core.tasks.direct_transcription import transcribe_direct
+from core.tasks.file import call_transcribe_service, create_transcription_job
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(name="transcript_job")
+def fixture_transcript_job(settings):
+    """Reserve a validated transcript job and configure the experimental endpoint."""
+    settings.TRANSCRIPTION_SERVICE_BASE_URL = "https://transcription-service.example/v1"
+    settings.TRANSCRIPTION_SERVICE_API_KEY = "transcription-service-test-token"
+    settings.TRANSCRIPTION_SERVICE_ASR_MODEL = "configured-asr-model"
+    settings.AI_SUMMARY_ENABLED = False
+    file = factories.FileFactory(
+        upload_bytes=b"audio",
+        audio_extraction_state=FileAudioExtractionStateChoices.EXTRACTION_DONE,
+    )
+    return create_transcription_job(file.pk)
+
+
+@pytest.mark.parametrize("env_enabled", [True, False])
+@responses.activate
+def test_direct_transcription_commits_once(
+    settings, transcript_job, env_enabled, django_capture_on_commit_callbacks
+):
+    """Both flag sources select the same task and result publication is idempotent."""
+    settings.EXPERIMENTAL_DIRECT_TRANSCRIPTION = env_enabled
+    service_call = responses.post(
+        settings.TRANSCRIPTION_SERVICE_BASE_URL + "/audio/transcriptions",
+        json={"segments": [{"text": "Test", "speaker": "SPEAKER_00"}]},
+    )
+
+    with (
+        patch(
+            "core.tasks.file.analytics.is_user_feature_flag_enabled", return_value=True
+        ) as flag,
+        patch.object(
+            transcribe_direct, "apply_async", return_value=Mock(id="direct-task")
+        ) as enqueue,
+        patch("core.tasks.transcription_service.capture") as capture,
+        patch("core.tasks.direct_transcription._after_transcript_stored") as follow_up,
+        capture_audit() as events,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        call_transcribe_service(transcript_job.pk)
+        call_transcribe_service(transcript_job.pk)
+        enqueue.assert_called_once()
+        if env_enabled:
+            flag.assert_not_called()
+        else:
+            flag.assert_called_once_with(
+                transcript_job.file.creator,
+                UserFeatureFlag.EXPERIMENTAL_DIRECT_TRANSCRIPTION,
+            )
+        for _ in range(2):
+            transcribe_direct.apply(
+                args=enqueue.call_args.args[0], task_id="direct-task", throw=True
+            )
+
+    service_events = find_events(
+        events, "experimental.ai_service.transcription_service.transcribe"
+    )
+    assert [event["event"]["outcome"] for event in service_events] == ["success"], (
+        service_events
+    )
+    transcript_job.refresh_from_db()
+    assert transcript_job.transcription_route == TranscriptionRoute.DIRECT
+    assert (
+        transcript_job.transcription_model == settings.TRANSCRIPTION_SERVICE_ASR_MODEL
+    )
+    assert transcript_job.status == AiJobStatusChoices.SUCCESS
+    assert transcript_job.remote_job_id is None
+    assert (
+        TranscriptionUsage.objects.filter(
+            ai_job_id=transcript_job.pk, ignored=False
+        ).count()
+        == 1
+    )
+    assert service_call.call_count == 1
+    follow_up.assert_called_once()
+    result = json.loads(follow_up.call_args.args[2])
+    assert result["segments"][0]["words"] is None
+    assert result["word_segments"] == []
+    assert {call.args[1] for call in capture.call_args_list} == {
+        AnalyticsEvent.TRANSCRIPT_REQUEST,
+        AnalyticsEvent.TRANSCRIPT_SUCCESS,
+    }
+    assert find_events(events, "experimental.file.ai_job.transcript.direct.enqueue")
+    assert find_events(events, "file.ai_job.transcript.result.store")
+
+
+@pytest.mark.parametrize(("http_status", "attempts"), [(400, 1), (503, 2)])
+@responses.activate
+def test_direct_transcription_falls_back(
+    settings, transcript_job, http_status, attempts
+):
+    """Reuse the reserved job and quota after permanent errors or exhausted retries."""
+    settings.EXPERIMENTAL_DIRECT_TRANSCRIPTION = True
+    secret_body = "sensitive-upstream-response"
+    direct = responses.post(
+        settings.TRANSCRIPTION_SERVICE_BASE_URL + "/audio/transcriptions",
+        status=http_status,
+        body=secret_body,
+    )
+    standard = responses.post(
+        settings.AI_SERVICE_URL + "async-jobs/transcribe/",
+        json={"job_id": "fallback-job"},
+    )
+
+    with (
+        patch.object(transcribe_direct, "apply_async") as enqueue,
+        patch("core.tasks.transcription_service.capture") as capture,
+        patch("core.tasks.direct_transcription.sentry_sdk.capture_exception") as sentry,
+        capture_audit() as events,
+    ):
+        call_transcribe_service(transcript_job.pk)
+        result = transcribe_direct.apply(args=enqueue.call_args.args[0], throw=False)
+
+    assert result.successful(), result.result
+    transcript_job.refresh_from_db()
+    assert transcript_job.transcription_route == TranscriptionRoute.FALLBACK
+    assert transcript_job.remote_job_id == "fallback-job"
+    assert transcript_job.status == AiJobStatusChoices.PENDING
+    assert transcript_job.transcription_model == ""
+    assert (
+        TranscriptionUsage.objects.filter(
+            ai_job_id=transcript_job.pk, ignored=False
+        ).count()
+        == 1
+    )
+    assert enqueue.call_count == 1
+    assert direct.call_count == attempts
+    assert standard.call_count == 1
+    assert capture.call_args.args[1] == AnalyticsEvent.TRANSCRIPT_FAILURE
+    assert capture.call_args.kwargs["retries"] == attempts - 1
+    assert find_events(events, "experimental.file.ai_job.transcript.direct.fallback")
+    assert find_events(
+        events, "experimental.file.ai_job.transcript.direct.fallback.enqueue"
+    )
+    sentry.assert_called_once()
+    assert secret_body not in str(sentry.call_args)
+    assert secret_body not in json.dumps(events)
+    assert settings.TRANSCRIPTION_SERVICE_API_KEY not in json.dumps(events)
+
+
+def test_fallback_dispatch_resumes_after_broker_error(transcript_job):
+    """A redelivered task retries the handoff without calling the transcription service again."""
+    transcript_job.transcription_route = TranscriptionRoute.DIRECT
+    transcript_job.save(update_fields=["transcription_route"])
+    args = [str(transcript_job.pk), time()]
+    with (
+        patch.object(
+            transcription_service,
+            "transcribe",
+            side_effect=transcription_service.TranscriptionServiceError(
+                "transcription_service_invalid_response"
+            ),
+        ) as direct,
+        patch.object(
+            call_transcribe_service, "delay", side_effect=[OperationalError(), None]
+        ) as fallback,
+    ):
+        transcribe_direct.apply(args=args, throw=False)
+        transcribe_direct.apply(args=args, throw=True)
+
+    direct.assert_called_once()
+    assert fallback.call_count == 2
+    transcript_job.refresh_from_db()
+    assert transcript_job.transcription_route == TranscriptionRoute.FALLBACK

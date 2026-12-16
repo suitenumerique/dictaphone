@@ -61,6 +61,18 @@ def log_service_call(action, file, url, service, *, request_id, **fields):
     )
 
 
+def audit_direct_transcription(job, action, *, outcome=audit.Outcome.SUCCESS, **fields):
+    """Audit the worker handoff or a routing decision for a transcript."""
+    audit.log(
+        f"experimental.file.ai_job.transcript.direct.{action}",
+        actor=job.file.creator,
+        target=file_target(job.file),
+        ai_job_id=str(job.pk),
+        outcome=outcome,
+        **fields,
+    )
+
+
 class FileAuditMixin(audit.AuditViewMixin):
     """Record file targets and safe validation diagnostics in DRF events."""
 
