@@ -522,6 +522,24 @@ celeryBackend:
   pdb:
     enabled: false
 
+## @section celeryTranscription
+
+celeryTranscription:
+  ## @param celeryTranscription.terminationGracePeriodSeconds Time for in-flight transcription to finish on shutdown. Allow for the transcription service timeout and storage I/O.
+  terminationGracePeriodSeconds: 720
+
+  # Workers inherit scheduling and extra mounts from celeryBackend.
+  ## @param celeryTranscription.instances Dedicated workers consuming the shared transcription queue. Deploy workers before enabling the rollout flag.
+  ## @extra celeryTranscription.instances[].name Unique instance name.
+  ## @extra celeryTranscription.instances[].replicas Replica count (defaults to 1).
+  ## @extra celeryTranscription.instances[].extraEnvVars Instance overrides, including TRANSCRIPTION_SERVICE_BASE_URL, TRANSCRIPTION_SERVICE_API_KEY, and TRANSCRIPTION_SERVICE_ASR_MODEL.
+  ## @extra celeryTranscription.instances[].resources Override resource requests and limits for the instance.
+  instances: []
+  # - name: primary
+  #   replicas: 1
+  #   extraEnvVars:
+  #     TRANSCRIPTION_SERVICE_BASE_URL: http://transcription-primary:8000/v1
+
 ## @section audioExtractor
 audioExtractor:
   ## @param audioExtractor.dpAnnotations Annotations to add to the audio worker Deployment

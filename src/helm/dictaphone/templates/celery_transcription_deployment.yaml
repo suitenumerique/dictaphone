@@ -1,0 +1,103 @@
+{{- $names := dict -}}
+{{- range .Values.celeryTranscription.instances }}
+{{- $name := required "celeryTranscription.instances entries need a name" .name }}
+{{- if or (gt (len $name) 32) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $name)) }}
+{{- fail "celeryTranscription instance names must be DNS labels of at most 32 characters" }}
+{{- end }}
+{{- if hasKey $names $name }}
+{{- fail (printf "duplicate celeryTranscription instance name %q" $name) }}
+{{- end }}
+{{- $_ := set $names $name true }}
+{{- $fullName := include "dictaphone.transcription.fullname" (list $ (printf "celery-transcription-%s" $name)) }}
+{{- $env := dict }}
+{{- /* Override whole EnvVars so valueFrom sources stay exclusive and instance overrides stay local. */}}
+{{- range list $.Values.backend.envVars $.Values.celeryBackend.envVars .extraEnvVars }}
+  {{- range $key, $value := . }}
+    {{- $_ := set $env $key $value }}
+  {{- end }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    {{- include "dictaphone.common.labels" (list $ "celery-transcription") | nindent 4 }}
+spec:
+  replicas: {{ dig "replicas" 1 . }}
+  selector:
+    matchLabels:
+      {{- include "dictaphone.common.selectorLabels" (list $ "celery-transcription") | nindent 6 }}
+      dictaphone/transcription-worker: {{ $name | quote }}
+  template:
+    metadata:
+      labels:
+        {{- include "dictaphone.common.selectorLabels" (list $ "celery-transcription") | nindent 8 }}
+        dictaphone/transcription-worker: {{ $name | quote }}
+    spec:
+      terminationGracePeriodSeconds: {{ $.Values.celeryTranscription.terminationGracePeriodSeconds }}
+      {{- if $.Values.images.credentials }}
+      imagePullSecrets:
+        - name: {{ include "dictaphone.secret.dockerconfigjson.name" (dict "fullname" (include "dictaphone.fullname" $) "imageCredentials" $.Values.images.credentials) }}
+      {{- end }}
+      containers:
+        - name: {{ $.Chart.Name }}
+          image: "{{ $.Values.images.backend.repository }}:{{ $.Values.images.backend.tag }}"
+          imagePullPolicy: {{ $.Values.images.backend.pullPolicy }}
+          command: ["celery", "-A", "dictaphone.celery_app", "worker", "--loglevel=info", "--concurrency=1", "--prefetch-multiplier=1", "-Q", "dictaphone-transcription"]
+          {{- with (include "dictaphone.env.transformDict" $env) }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.celeryBackend.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with default $.Values.celeryBackend.resources .resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- range $index, $value := $.Values.mountFiles }}
+            - name: "files-{{ $index }}"
+              mountPath: {{ $value.path }}
+              subPath: content
+            {{- end }}
+            {{- with $.Values.celeryBackend.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      {{- with $.Values.celeryBackend.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.celeryBackend.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.celeryBackend.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: tmp
+          {{- toYaml ($.Values.celeryBackend.tmpVolume | default (dict "emptyDir" (dict))) | nindent 10 }}
+        {{- range $index, $_ := $.Values.mountFiles }}
+        - name: "files-{{ $index }}"
+          configMap:
+            name: "{{ include "dictaphone.fullname" $ }}-files-{{ $index }}"
+        {{- end }}
+        {{- range $.Values.celeryBackend.extraVolumes }}
+        - name: {{ .name }}
+          {{- if .existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .existingClaim }}
+          {{- else if omit . "name" }}
+          {{- toYaml (omit . "name") | nindent 10 }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- end }}
+{{- end }}

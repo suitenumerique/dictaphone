@@ -123,6 +123,16 @@ Requires top level scope
 {{ include "dictaphone.fullname" . }}-backend
 {{- end }}
 
+{{/* Preserve workload identity when the release and worker names exceed 63 characters. */}}
+{{- define "dictaphone.transcription.fullname" -}}
+{{- $name := printf "%s-%s" (include "dictaphone.fullname" (index . 0)) (index . 1) -}}
+{{- if gt (len $name) 63 -}}
+{{- printf "%s-%s" ($name | trunc 54 | trimSuffix "-") ($name | sha256sum | trunc 8) -}}
+{{- else -}}
+{{- $name -}}
+{{- end -}}
+{{- end }}
+
 {{/*
 Full name for the frontend
 

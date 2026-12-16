@@ -357,6 +357,23 @@ add_header Content-Disposition "attachment";
 | `celeryBackend.extraVolumes` | Additional volumes to mount on the celeryBackend. | `[]` |
 | `celeryBackend.pdb.enabled`                                 | Enable pdb on celeryBackend                                                              | `false`                                                                                        |
 
+### celeryTranscription
+
+Deploy the dedicated workers before enabling experimental direct transcription.
+Each entry in `celeryTranscription.instances` creates a Deployment on the shared
+`dictaphone-transcription` queue. Configure the endpoint and any Secret references
+in the instance's `extraEnvVars`. Each override replaces the entire environment
+variable, including its value source.
+
+The workers inherit scheduling, additional volumes, and mounts from
+`celeryBackend`. Set `celeryTranscription.terminationGracePeriodSeconds` for the
+expected transcription and storage time. It defaults to 720 seconds.
+
+If your deployment uses network policies, select the pods by
+`app.kubernetes.io/component: celery-transcription` and allow their required
+access to PostgreSQL, Redis, object storage, and the transcription service.
+Policies for `celery-backend` use a separate selector.
+
 ### audioExtractor
 
 The worker's `AUDIO_EXTRACTOR_JOB_TIMEOUT_SECONDS` is copied from
