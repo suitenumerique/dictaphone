@@ -1,0 +1,55 @@
+{{- if .Values.transcriptionServiceMock.enabled }}
+{{- $name := include "dictaphone.transcription.fullname" (list . "transcription-service-mock") }}
+{{- $component := "transcription-service-mock" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "dictaphone.common.labels" (list . $component) | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "dictaphone.common.selectorLabels" (list . $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dictaphone.common.selectorLabels" (list . $component) | nindent 8 }}
+    spec:
+      {{- if .Values.images.credentials }}
+      imagePullSecrets:
+        - name: {{ include "dictaphone.secret.dockerconfigjson.name" (dict "fullname" (include "dictaphone.fullname" .) "imageCredentials" .Values.images.credentials) }}
+      {{- end }}
+      containers:
+        - name: transcription-service-mock
+          image: "{{ .Values.images.backend.repository }}:{{ .Values.images.backend.tag }}"
+          imagePullPolicy: {{ .Values.images.backend.pullPolicy }}
+          command: ["python", "-m", "demo.transcription_service_mock"]
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            tcpSocket:
+              port: http
+          {{- with .Values.celeryBackend.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "dictaphone.common.labels" (list . $component) | nindent 4 }}
+spec:
+  selector:
+    {{- include "dictaphone.common.selectorLabels" (list . $component) | nindent 4 }}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+{{- end }}

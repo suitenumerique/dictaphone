@@ -540,6 +540,12 @@ celeryTranscription:
   #   extraEnvVars:
   #     TRANSCRIPTION_SERVICE_BASE_URL: http://transcription-primary:8000/v1
 
+## @section transcriptionServiceMock
+
+transcriptionServiceMock:
+  ## @param transcriptionServiceMock.enabled Deploy the development-only mock transcription service.
+  enabled: false
+
 ## @section audioExtractor
 audioExtractor:
   ## @param audioExtractor.dpAnnotations Annotations to add to the audio worker Deployment

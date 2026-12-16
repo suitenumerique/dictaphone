@@ -374,6 +374,11 @@ If your deployment uses network policies, select the pods by
 access to PostgreSQL, Redis, object storage, and the transcription service.
 Policies for `celery-backend` use a separate selector.
 
+### transcriptionServiceMock
+
+Set `transcriptionServiceMock.enabled` to deploy the mock as a cluster-internal
+service for local development. The base chart leaves it disabled.
+
 ### audioExtractor
 
 The worker's `AUDIO_EXTRACTOR_JOB_TIMEOUT_SECONDS` is copied from

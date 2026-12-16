@@ -90,6 +90,7 @@ backend:
     DOCS_BASE_URL: "True"
     DOCS_BASE_URL: https://impress-staging.beta.numerique.gouv.fr/
     RECORDING_PARTICIPANT_COUNT_ENABLED: "True"
+    EXPERIMENTAL_DIRECT_TRANSCRIPTION: {{ env "EXPERIMENTAL_DIRECT_TRANSCRIPTION" | default "true" | quote }}
 
   migrate:
     command:
@@ -142,6 +143,15 @@ celeryBackend:
     - "--concurrency=1"
     - "-Q"
     - "dictaphone-backend"
+
+transcriptionServiceMock:
+  enabled: true
+
+celeryTranscription:
+  instances:
+    - name: mock
+      extraEnvVars:
+        TRANSCRIPTION_SERVICE_BASE_URL: http://dictaphone-transcription-service-mock:8000/v1
 
 audioExtractor:
   # Allow Tilt live updates to write synced files using the image user.
