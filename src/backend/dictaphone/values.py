@@ -6,6 +6,18 @@ import math
 from configurations import values
 
 
+class HTTPStatusSetValue(values.Value):
+    """Parse a JSON array of HTTP status codes into a frozenset."""
+
+    def to_python(self, value: str | bytes | bytearray) -> frozenset[int]:
+        codes = json.loads(value)
+        if not isinstance(codes, list) or any(
+            not isinstance(code, int) or not 100 <= code <= 599 for code in codes
+        ):
+            raise ValueError("Expected a JSON array of HTTP status codes")
+        return frozenset(codes)
+
+
 class OptionalURLPrefixesValue(values.Value):
     """Parse JSON URL prefixes into a frozenset, preserving null as None."""
 

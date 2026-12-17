@@ -23,6 +23,7 @@ from core.tasks.file import (
     create_transcription_job,
     process_file_deletion,
 )
+from core.tasks.retry import RetryableHTTPError
 
 pytestmark = pytest.mark.django_db
 
@@ -186,7 +187,7 @@ def test_transcription_quota_remains_reserved_between_automatic_retries(post):
     """A temporary transport error cannot free capacity for another submission."""
     job = reserved_job(duration=3600)
     post.side_effect = requests.Timeout("temporary failure")
-    with pytest.raises(requests.Timeout):
+    with pytest.raises(RetryableHTTPError):
         call_transcribe_service(job.pk)
     usage = models.TranscriptionUsage.objects.get(ai_job_id=job.pk)
     assert usage.ignored is False

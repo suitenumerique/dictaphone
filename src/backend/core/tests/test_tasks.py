@@ -31,7 +31,7 @@ from core.tasks.file import (
     process_original_file_data_deletion,
     store_summary,
 )
-from core.tasks.retry import build_retry_task_options
+from core.tasks.retry import RetryableHTTPError, build_retry_task_options
 
 pytestmark = pytest.mark.django_db
 
@@ -925,7 +925,12 @@ def test_build_retry_task_options_uses_settings(settings):
 )
 def test_network_tasks_share_retry_configuration(task, settings):
     """Network tasks should all use the shared retry settings."""
-    assert task.autoretry_for == (requests.RequestException,)
+    expected = (
+        RetryableHTTPError
+        if task in (call_transcribe_service,)
+        else requests.RequestException
+    )
+    assert task.autoretry_for == (expected,)
     assert task.retry_backoff == settings.CELERY_TASK_RETRY_BACKOFF_SECONDS
     assert task.retry_backoff_max == settings.CELERY_TASK_RETRY_BACKOFF_MAX_SECONDS
     assert task.retry_jitter == settings.CELERY_TASK_RETRY_JITTER
@@ -969,5 +974,5 @@ def test_task_call_transcribe_service_retries_on_request_error(mock_post, settin
             call_transcribe_service(create_transcription_job(file.id).id)
 
     _, kwargs = mock_retry.call_args
-    assert isinstance(kwargs["exc"], requests.HTTPError)
+    assert isinstance(kwargs["exc"], RetryableHTTPError)
     assert kwargs["max_retries"] == settings.CELERY_TASK_RETRY_MAX_RETRIES

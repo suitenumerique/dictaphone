@@ -19,7 +19,6 @@ from botocore.exceptions import ClientError
 from django_filters import rest_framework as django_filters
 from lasuite.future.logging import audit
 from pydantic import ValidationError
-from requests import RequestException
 from rest_framework import (
     decorators,
     filters,
@@ -55,7 +54,6 @@ from core.storage import get_storage_bucket_name, get_storage_for_object
 from core.storage_migration import retained_copy
 from core.tasks.file import (
     DocumentCreationAlreadyInProgress,
-    PermanentTranscriptionError,
     TranscriptionAlreadyPending,
     call_transcribe_service,
     create_document_in_docs,
@@ -64,6 +62,7 @@ from core.tasks.file import (
     process_file_deletion,
     store_summary,
 )
+from core.tasks.retry import DefinitiveHTTPError, RetryableHTTPError
 
 from ..models import (
     AiFileJob,
@@ -1162,9 +1161,9 @@ class AiJobViewSet(
             }
         try:
             new_ai_job_id = call_transcribe_service(reserved_job.id)
-        except PermanentTranscriptionError, ValueError:
+        except DefinitiveHTTPError, ValueError:
             new_ai_job_id = reserved_job.id
-        except RequestException:
+        except RetryableHTTPError:
             reserved_job.refresh_from_db()
             if reserved_job.status != AiJobStatusChoices.PENDING:
                 raise

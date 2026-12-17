@@ -357,7 +357,11 @@ def redact_url(url):
         parts = urlsplit(base)
     except ValueError:
         return "[redacted]"
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        return "[redacted]"
     authority = parts.netloc.rsplit("@", 1)[-1]
+    if any(char in authority for char in "%\\") or any(char.isspace() for char in base):
+        return "[redacted]"
     redacted = urlunsplit(parts._replace(netloc=authority))
     return redacted + ("?[redacted]" if has_query else "")
 

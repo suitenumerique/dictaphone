@@ -33,6 +33,7 @@ from core.configuration import get_runtime_configuration
 
 from dictaphone.sentry import scrub_urls
 from dictaphone.values import (
+    HTTPStatusSetValue,
     JsonDictValue,
     OptionalURLPrefixesValue,
     PositiveFloatValue,
@@ -758,6 +759,9 @@ class Base(Configuration):
     )
     CELERY_TASK_RETRY_JITTER = values.BooleanValue(
         True, environ_name="CELERY_TASK_RETRY_JITTER", environ_prefix=None
+    )
+    HTTP_RETRYABLE_STATUS_LIST = HTTPStatusSetValue(
+        frozenset({408, 429, 500, 502, 503, 504}), environ_prefix=None
     )
 
     # Analytics

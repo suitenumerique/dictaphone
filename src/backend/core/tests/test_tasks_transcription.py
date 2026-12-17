@@ -1,6 +1,7 @@
 """Regression tests for transcription reservation, submission, and publication."""
 
 import json
+import pickle
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from threading import Barrier
@@ -23,14 +24,41 @@ from core.models import (
     FileAudioExtractionStateChoices,
 )
 from core.tasks.file import (
-    PermanentTranscriptionError,
     TranscriptionAlreadyPending,
     call_transcribe_service,
     create_transcription_job,
     handle_transcript_received,
 )
+from core.tasks.retry import DefinitiveHTTPError, RetryableHTTPError, safe_request_error
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.mark.parametrize(
+    ("status_code", "error_class"),
+    [(403, DefinitiveHTTPError), (503, RetryableHTTPError)],
+)
+def test_http_task_errors_keep_safe_metadata_when_serialized(status_code, error_class):
+    """Celery can reconstruct the exception without the signed request or response."""
+    response = requests.Response()
+    response.status_code = status_code
+    url = "https://user:secret@example.com/audio?token=secret#secret"
+    response.request = requests.Request("GET", url).prepare()
+    upstream = requests.HTTPError("signed URL contains a secret", response=response)
+    error = safe_request_error(upstream, "download_failed", url)
+
+    restored = pickle.loads(pickle.dumps(error))
+    assert isinstance(restored, error_class)
+    assert restored.upstream_url == "https://example.com/audio?[redacted]"
+    assert restored.args == (
+        "download_failed",
+        restored.upstream_url,
+        "HTTPError",
+        status_code,
+    )
+    assert b"secret" not in pickle.dumps(error)
+    assert "example.com" not in str(restored)
+    assert "secret" not in str(restored)
 
 
 @pytest.mark.parametrize(
@@ -217,7 +245,7 @@ def test_transcription_permanent_http_error_is_not_retried(mock_post, status_cod
     result = call_transcribe_service.apply(args=[job.pk], throw=False)
 
     assert result.failed()
-    assert isinstance(result.result, PermanentTranscriptionError)
+    assert isinstance(result.result, DefinitiveHTTPError)
     mock_post.assert_called_once()
     job.refresh_from_db()
     assert job.status == AiJobStatusChoices.FAILED

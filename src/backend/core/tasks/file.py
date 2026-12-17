@@ -53,7 +53,11 @@ from core.tasks.constants import (
     TRANSCRIPTION_QUEUE,
 )
 from core.tasks.mail import send_transcription_ready_email
-from core.tasks.retry import build_retry_task_options
+from core.tasks.retry import (
+    RetryableHTTPError,
+    build_retry_task_options,
+    safe_request_error,
+)
 from core.utils import (
     acquire_transaction_lock,
     format_transcript,
@@ -74,10 +78,6 @@ class DocumentCreationAlreadyInProgress(Exception):
 
 class TranscriptionAlreadyPending(ValueError):
     """Raised when a user retries a file with a pending transcript job."""
-
-
-class PermanentTranscriptionError(RuntimeError):
-    """A remote submission error that should not trigger another attempt."""
 
 
 def _parse_transcript(content):
@@ -222,20 +222,6 @@ def create_transcription_job(
     )
 
 
-def _is_retryable_transcription_error(error):
-    """Retry transport errors, throttling, timeouts, and server failures."""
-    if not isinstance(error, requests_lib.RequestException):
-        return False
-    if isinstance(error, requests_lib.exceptions.JSONDecodeError):
-        return False
-    if isinstance(error, requests_lib.HTTPError) and error.response is not None:
-        return (
-            error.response.status_code in {408, 429}
-            or error.response.status_code >= 500
-        )
-    return True
-
-
 def _reserve_transcription_audio(ai_job):
     """Charge each submission once, serializing admissions for the same user."""
     if TranscriptionUsage.objects.filter(ai_job_id=ai_job.pk).exists():
@@ -304,10 +290,8 @@ def _queue_direct_transcription(job):
         audit_direct_transcription(
             job, "enqueue", outcome=audit.Outcome.FAILURE, error="broker_error"
         )
-        # The submission task and manual retry view already retry transport errors.
-        raise requests_lib.RequestException(
-            "Direct transcription enqueue failed"
-        ) from None
+        # A broker outage should retry submission without changing the route.
+        raise RetryableHTTPError("Direct transcription enqueue failed") from None
 
     def report_enqueue():
         audit_direct_transcription(job, "enqueue", task_id=task.id)
@@ -345,12 +329,11 @@ def _admit_transcription(job, route):
 # ``retry_kwargs`` dictionary when it computes a backoff countdown.
 @app.task(
     queue=BACKEND_QUEUE,
-    **build_retry_task_options(autoretry_for=(requests_lib.RequestException,)),
+    **build_retry_task_options(autoretry_for=(RetryableHTTPError,)),
 )
 def call_transcribe_service(ai_job_id):
     """Submit a reserved job, preserving its input and identity across retries."""
     error = None
-    retryable = False
     submit_url = settings.AI_SERVICE_URL + "async-jobs/transcribe/"
     request_id = None
     with transaction.atomic():
@@ -425,6 +408,7 @@ def call_transcribe_service(ai_job_id):
                 raise ValueError("Transcription service returned an invalid job ID")
         except (
             requests_lib.RequestException,
+            RetryableHTTPError,
             ValueError,
             KeyError,
             TypeError,
@@ -443,14 +427,21 @@ def call_transcribe_service(ai_job_id):
                     job_type=ai_job.type,
                 )
             error = exc
-            retryable = _is_retryable_transcription_error(exc)
+            if isinstance(exc, requests_lib.RequestException):
+                error = safe_request_error(
+                    exc, "Transcription submission failed", submit_url
+                )
             if (
-                not retryable
+                not isinstance(error, RetryableHTTPError)
                 or call_transcribe_service.request.retries
                 >= call_transcribe_service.retry_kwargs["max_retries"]
             ):
                 ai_job.mark_failed()
-            logger.exception("Submitting transcript job %s failed", ai_job.id)
+            logger.error(
+                "Submitting transcript job %s failed (%s)",
+                ai_job.id,
+                type(exc).__name__,
+            )
         else:
             ai_job.remote_job_id = remote_job_id
             ai_job.save(update_fields=["remote_job_id", "updated_at"])
@@ -469,8 +460,6 @@ def call_transcribe_service(ai_job_id):
 
     # Commit terminal failure before raising; autoretry runs outside the job lock.
     if error is not None:
-        if isinstance(error, requests_lib.RequestException) and not retryable:
-            raise PermanentTranscriptionError(str(error)) from error
         raise error
     return ai_job.id
 
