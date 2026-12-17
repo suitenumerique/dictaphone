@@ -7,6 +7,7 @@ if [[ $# -ne 1 ]]; then
 fi
 
 NEW_VERSION="$1"
+TOWNCRIER_VERSION="26.9.0"
 
 BACKEND_FILE="src/backend/pyproject.toml"
 FRONTEND_FILE="src/frontend/package.json"
@@ -97,6 +98,13 @@ echo "Running npm install..."
     cd src/frontend
     npm install
 )
+
+echo
+echo "== Changelog =="
+
+# Build last so a failed version or lockfile update leaves the fragments intact.
+uvx "towncrier==$TOWNCRIER_VERSION" build --yes \
+    --version "$NEW_VERSION" --date "$(date +%F)"
 
 echo
 echo "Done!"

@@ -1,0 +1,16 @@
+{% for section in sections.values() %}
+{% if section %}
+{% for category in definitions if category in section %}
+### {{ definitions[category]['name'] }}
+
+{% for entry, issues in section[category].items() %}
+- {{ entry }}{% if issues %} {{ issues|join(' ') }}{% endif %}
+
+{% endfor %}
+
+{% endfor %}
+{% else %}
+No significant changes.
+
+{% endif %}
+{% endfor %}

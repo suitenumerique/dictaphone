@@ -61,6 +61,18 @@ Mandatory description explaining why.
 - Sign commits (`-S`) and include a sign-off (`--signoff`).
 - Keep each commit focused on one concern, including its tests and documentation.
 
+## Changelog
+
+- Add a Towncrier fragment in [changelog.d/](changelog.d/README.md) for each pull
+  request. Use `<PR number>.<type>.md` when the number is known or
+  `+<short-name>.<type>.md` otherwise. Types are `added`, `changed`, `fixed`,
+  and `upgrade`.
+- Use `<gitmoji>(scope) lowercase summary` for change entries. Put upgrade
+  instructions in a separate `.upgrade.md` fragment and keep rendered lines
+  under 80 columns.
+- Use `bin/prepare-release.sh <new-version>` to generate `CHANGELOG.md` and
+  consume the fragments when preparing a release.
+
 ## Changelog requests
 
 - Group entries into sections such as Added, Fixed, and Maintenance.

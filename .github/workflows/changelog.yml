@@ -1,0 +1,52 @@
+name: Changelog
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    env:
+      TOWNCRIER_VERSION: "26.9.0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Check for a news fragment
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'noChangeLog')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: uvx "towncrier==$TOWNCRIER_VERSION" check --compare-with "$BASE_SHA"
+      - name: Check news fragment names
+        run: |
+          for file in changelog.d/*; do
+            [[ -e "$file" && "$file" != changelog.d/README.md ]] || continue
+            if ! [[ -f "$file" && ${file##*/} =~ ^([0-9]+|\+[a-z0-9-]+)\.[a-z]+(\.[0-9]+)?\.md$ ]]; then
+              echo "ERROR: $file must be named <PR number>.<type>.md or +<short-name>.<type>.md."
+              exit 1
+            fi
+          done
+      - name: Check changelog line length
+        run: |
+          # Rendering accounts for bullets, indentation and grouped PR references.
+          draft=$(uvx "towncrier==$TOWNCRIER_VERSION" build --draft --version 0.0.0)
+          draft_length=$(printf '%s\n' "$draft" | wc -L)
+          changelog_length=$(sed '/^\[.*\]: https:\/\/github\.com\//d' CHANGELOG.md | wc -L)
+          if (( draft_length >= 80 || changelog_length >= 80 )); then
+            echo "ERROR: Changelog lines must be shorter than 80 columns (draft: $draft_length, published: $changelog_length)."
+            exit 1
+          fi
