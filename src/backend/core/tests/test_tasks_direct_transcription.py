@@ -171,15 +171,19 @@ def test_direct_transcription_commits_once(
         == 1
     )
     assert service_call.call_count == 1
-    expected_prompt = "Use the glossary terms." if env_enabled else configured_prompt
+    prompt_prefix = settings.TRANSCRIPTION_SERVICE_PROMPT_PREFIX
+    prompt_suffix = "Use the glossary terms." if env_enabled else configured_prompt
     _assert_transcription_metadata(
-        transcript_job, service_call.calls[0].request, expected_prompt
+        transcript_job,
+        service_call.calls[0].request,
+        f"{prompt_prefix} {prompt_suffix}" if prompt_suffix else prompt_prefix,
     )
     assert settings.TRANSCRIPTION_SERVICE_PAYLOAD.get("transcription_prompt") == (
         configured_prompt
     )
-    if expected_prompt is not None:
-        assert expected_prompt not in str(events)
+    assert prompt_prefix not in str(events)
+    if prompt_suffix:
+        assert prompt_suffix not in str(events)
     follow_up.assert_called_once()
     capture_generation.assert_called_once()
     assert capture_generation.call_args.args == (
@@ -209,7 +213,7 @@ def test_direct_transcription_commits_once(
 
 
 def _assert_transcription_metadata(
-    job: AiFileJob, request: PreparedRequest, expected_prompt: str | None
+    job: AiFileJob, request: PreparedRequest, expected_prompt: str
 ) -> None:
     """Verify the versioned S3 transcript records the actual multipart fields."""
     parts = MultipartDecoder(request.body, request.headers["Content-Type"])
@@ -239,10 +243,7 @@ def _assert_transcription_metadata(
     )
     assert result["segments"][0]["words"] is None
     assert result["word_segments"] == []
-    if expected_prompt is None:
-        assert "transcription_prompt" not in metadata
-    else:
-        assert metadata["transcription_prompt"] == expected_prompt
+    assert metadata["transcription_prompt"] == expected_prompt
 
 
 @pytest.mark.parametrize(

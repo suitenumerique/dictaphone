@@ -112,6 +112,7 @@ def test_transcription_multipart_payload(settings, language: str) -> None:
         "model": b"custom-model",
         "response_format": b"custom-json",
         "temperature": b"0.1",
+        "transcription_prompt": settings.TRANSCRIPTION_SERVICE_PROMPT_PREFIX.encode(),
         "transcription_word_timestamps": b"true",
         "audio_duration_seconds": b"1.5",
         "file": b"audio bytes",

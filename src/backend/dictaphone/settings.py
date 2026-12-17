@@ -348,6 +348,14 @@ class Base(Configuration):
         {"model": "openai/whisper-large-v3", "response_format": "diarized_json"},
         environ_prefix=None,
     )
+    TRANSCRIPTION_SERVICE_PROMPT_PREFIX = values.Value(
+        "Transcribe the audio word for word in the original languages. Preserve fillers, "
+        "hesitations, repetitions, false starts, and language switches. Preserve the exact "
+        "names, numbers, and units you hear. Use punctuation and capitalization. "
+        "Return only the transcript, without translation, paraphrase, or invented words. "
+        "Expect one speaker. Listen carefully for French administrative terms and acronyms.",
+        environ_prefix=None,
+    )
     TRANSCRIPTION_SERVICE_CONNECT_TIMEOUT = values.PositiveIntegerValue(
         60, environ_prefix=None
     )

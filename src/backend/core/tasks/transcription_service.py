@@ -207,8 +207,9 @@ def transcribe(
 ) -> tuple[DirectTranscriptResult, str, float]:
     """Return the transcript, request ID, and service call duration in seconds.
 
-    The job must reference validated audio. A resolved prompt overrides the configured
-    payload field. The transcript records the model, language, prompt, and speaker count.
+    The job must reference validated audio. The service prefix precedes the resolved
+    prompt, which takes precedence over the configured payload prompt. The transcript
+    records the model, language, full prompt, and speaker count.
     Raises sanitized errors suitable for task results and audit events.
     """
     payload = settings.TRANSCRIPTION_SERVICE_PAYLOAD
@@ -216,8 +217,14 @@ def transcribe(
         raise TranscriptionServiceError("transcription_service_not_configured")
     url = settings.TRANSCRIPTION_SERVICE_BASE_URL.rstrip("/") + "/audio/transcriptions"
     request_id = outbound_request_id()
-    if transcription_prompt is not None:
-        payload = {**payload, "transcription_prompt": transcription_prompt}
+    if transcription_prompt is None:
+        transcription_prompt = payload.get("transcription_prompt")
+    prompt = " ".join(
+        part
+        for part in (settings.TRANSCRIPTION_SERVICE_PROMPT_PREFIX, transcription_prompt)
+        if part
+    )
+    payload = {**payload, "transcription_prompt": prompt}
     with TemporaryFile() as audio:
         _download_audio(job.validated_audio_job.source_job.output_object, audio)
         started = perf_counter_ns()
