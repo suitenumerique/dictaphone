@@ -16,6 +16,15 @@ from django.db.models import Max, Sum
 from django.utils import timezone
 
 import requests as requests_lib
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    IncompleteReadError,
+    ReadTimeoutError,
+    ResponseStreamingError,
+)
 from celery import Task
 from kombu.exceptions import KombuError
 from lasuite.future.logging import audit
@@ -64,6 +73,7 @@ from core.tasks.retry import (
     RedactedHTTPError,
     RetryableHTTPError,
     build_retry_task_options,
+    is_retryable_http_status,
     safe_request_error,
 )
 from core.utils import (
@@ -525,6 +535,44 @@ def _post_summary_job(ai_summary_job: AiFileJob, transcript: WhisperXResponse) -
         )
 
 
+def _read_summary_transcript(transcript_job: AiFileJob) -> WhisperXResponse:
+    """Read the stored result and sanitize transient S3 failures for Celery."""
+    result = transcript_job.result_object
+    try:
+        content = read_stored_result(
+            get_storage_for_object(result), result.key, transcript_job.type
+        )
+    except ClientError as exc:
+        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        code = exc.response.get("Error", {}).get("Code")
+        # S3-compatible services can report timeouts and throttling with HTTP 400.
+        if code not in {
+            "RequestTimeout",
+            "RequestTimeoutException",
+            "SlowDown",
+            "Throttling",
+            "ThrottlingException",
+        } and not is_retryable_http_status(status):
+            raise
+        raise RetryableHTTPError(
+            "Summary transcript read failed",
+            error_type=type(exc).__name__,
+            status=status,
+        ) from None
+    except (
+        ConnectionClosedError,
+        ConnectTimeoutError,
+        EndpointConnectionError,
+        IncompleteReadError,
+        ReadTimeoutError,
+        ResponseStreamingError,
+    ) as exc:
+        raise RetryableHTTPError(
+            "Summary transcript read failed", error_type=type(exc).__name__
+        ) from None
+    return _parse_transcript(content)
+
+
 @app.task(
     queue=BACKEND_QUEUE,
     **build_retry_task_options(autoretry_for=(RetryableHTTPError,)),
@@ -557,12 +605,7 @@ def submit_summary_job(
                 type=AiJobTypeChoices.TRANSCRIPT,
                 status=AiJobStatusChoices.SUCCESS,
             )
-            result = transcript_job.result_object
-            transcript = _parse_transcript(
-                read_stored_result(
-                    get_storage_for_object(result), result.key, transcript_job.type
-                )
-            )
+            transcript = _read_summary_transcript(transcript_job)
             summary_job.remote_job_id = _post_summary_job(summary_job, transcript)
         except RedactedHTTPError as exc:
             error = exc
