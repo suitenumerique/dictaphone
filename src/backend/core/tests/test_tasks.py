@@ -30,8 +30,12 @@ from core.tasks.file import (
     process_file_deletion,
     process_original_file_data_deletion,
     store_summary,
+    submit_summary_job,
 )
-from core.tasks.retry import RetryableHTTPError, build_retry_task_options
+from core.tasks.retry import (
+    RetryableHTTPError,
+    build_retry_task_options,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -682,11 +686,15 @@ def test_task_store_transcript_and_call_summary_post_error(
     post_response.raise_for_status.side_effect = RuntimeError("SECRET summary failure")
     mock_post.return_value = post_response
 
-    with pytest.raises(RuntimeError, match="Creating summary job failed") as error:
+    with patch.object(submit_summary_job, "apply_async") as enqueue:
         handle_transcript_received(
             remote_job_id=ai_transcript_job.remote_job_id,
             url="http://example.com/transcript.json",
         )
+
+    enqueue.assert_called_once()
+    with pytest.raises(RuntimeError, match="Creating summary job failed") as error:
+        submit_summary_job.apply(args=enqueue.call_args.kwargs["args"], throw=True)
 
     assert "SECRET" not in str(error.value)
     assert error.value.__suppress_context__
@@ -920,15 +928,16 @@ def test_build_retry_task_options_uses_settings(settings):
         call_transcribe_service,
         handle_transcript_received,
         store_summary,
+        submit_summary_job,
         create_document_in_docs,
     ],
 )
 def test_network_tasks_share_retry_configuration(task, settings):
     """Network tasks should all use the shared retry settings."""
     expected = (
-        RetryableHTTPError
-        if task in (call_transcribe_service, handle_transcript_received, store_summary)
-        else requests.RequestException
+        requests.RequestException
+        if task is create_document_in_docs
+        else RetryableHTTPError
     )
     assert task.autoretry_for == (expected,)
     assert task.retry_backoff == settings.CELERY_TASK_RETRY_BACKOFF_SECONDS
@@ -943,6 +952,7 @@ def test_network_tasks_do_not_share_mutable_retry_state():
         call_transcribe_service,
         handle_transcript_received,
         store_summary,
+        submit_summary_job,
         create_document_in_docs,
     )
 

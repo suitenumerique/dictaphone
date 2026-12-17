@@ -8,6 +8,7 @@ from datetime import timedelta
 from math import ceil
 from time import perf_counter_ns, time
 from urllib.parse import urljoin
+from uuid import UUID
 
 from django.conf import settings
 from django.db import transaction
@@ -45,7 +46,12 @@ from core.object_storage import (
     delete_file_objects,
     store_result,
 )
-from core.payloads import PayloadLimitExceeded, read_response, result_limit
+from core.payloads import (
+    PayloadLimitExceeded,
+    read_response,
+    read_stored_result,
+    result_limit,
+)
 from core.storage import get_storage_for_object
 from core.tasks import transcription_service
 from core.tasks.constants import (
@@ -466,9 +472,9 @@ def call_transcribe_service(ai_job_id):
     return ai_job.id
 
 
-def _submit_summary_job(ai_summary_job, ai_transcript_job, transcript):
-    """Submit a summary job while keeping sensitive errors out of telemetry."""
-    file = ai_transcript_job.file
+def _post_summary_job(ai_summary_job: AiFileJob, transcript: WhisperXResponse) -> str:
+    """Return the accepted remote job ID and audit the submission attempt."""
+    file = ai_summary_job.file
     summary_url = settings.AI_SERVICE_URL + "async-jobs/summarize/"
     summary_job_id = None
     request_id = outbound_request_id()
@@ -479,7 +485,7 @@ def _submit_summary_job(ai_summary_job, ai_transcript_job, transcript):
             json={
                 "user_sub": file.creator.sub,
                 "user_email": file.creator.email,
-                "language": ai_transcript_job.language,
+                "language": ai_summary_job.language,
                 "content": format_transcript(transcript),
             },
             headers={
@@ -489,27 +495,21 @@ def _submit_summary_job(ai_summary_job, ai_transcript_job, transcript):
             timeout=10,
             stream=True,
         )
-        summary_job_id = ai_summary_job.remote_job_id = json.loads(
+        job_id = json.loads(
             read_response(
                 summary_response,
                 settings.PAYLOAD_SERVICE_RESPONSE_MAX_BYTES,
                 check_status=True,
             )
         )["job_id"]
-    except requests_lib.RequestException:
-        logger.error("Creating summary job failed for file %s", file.id)
-        ai_summary_job.mark_failed()
-        raise requests_lib.RequestException("Creating summary job failed") from None
-    except PayloadLimitExceeded:
-        ai_summary_job.mark_failed()
-        raise
-    except ValueError:
-        ai_summary_job.mark_failed()
-        raise ValueError("Invalid summary service response") from None
-    except Exception:  # noqa: BLE001 - upstream errors may contain transcript data
-        logger.error("Creating summary job failed for file %s", file.id)
-        ai_summary_job.mark_failed()
-        raise RuntimeError("Creating summary job failed") from None
+        if not isinstance(job_id, str) or not job_id:
+            raise ValueError("Invalid summary job ID")
+        summary_job_id = job_id
+        return job_id
+    except requests_lib.RequestException as exc:
+        raise safe_request_error(
+            exc, "Creating summary job failed", summary_url
+        ) from None
     finally:
         log_service_call(
             "ai_service.summary.submit",
@@ -524,14 +524,67 @@ def _submit_summary_job(ai_summary_job, ai_transcript_job, transcript):
             outcome=audit.Outcome.SUCCESS if summary_job_id else audit.Outcome.FAILURE,
         )
 
-    with transaction.atomic():
-        pending = AiFileJob.objects.select_for_update().filter(
-            pk=ai_summary_job.pk, status=AiJobStatusChoices.PENDING
-        )
-        if pending.exists():
-            ai_summary_job.save(update_fields=["remote_job_id", "updated_at"])
 
-    logger.info("Summary job created for file %s", file.id)
+@app.task(
+    queue=BACKEND_QUEUE,
+    **build_retry_task_options(autoretry_for=(RetryableHTTPError,)),
+)
+def submit_summary_job(
+    summary_job_id: UUID | str, transcript_job_id: UUID | str
+) -> None:
+    """Submit a pending summary using the committed transcript on every attempt."""
+    error = None
+    with transaction.atomic():
+        # Serialize submissions for this job and skip deliveries after local acceptance.
+        summary_job = (
+            AiFileJob.objects.select_for_update(of=("self",))
+            .select_related("file__creator")
+            .filter(
+                pk=summary_job_id,
+                type=AiJobTypeChoices.SUMMARIZE,
+                status=AiJobStatusChoices.PENDING,
+                remote_job_id__isnull=True,
+            )
+            .first()
+        )
+        if summary_job is None:
+            return
+
+        try:
+            transcript_job = AiFileJob.objects.select_related("result_object").get(
+                pk=transcript_job_id,
+                file_id=summary_job.file_id,
+                type=AiJobTypeChoices.TRANSCRIPT,
+                status=AiJobStatusChoices.SUCCESS,
+            )
+            result = transcript_job.result_object
+            transcript = _parse_transcript(
+                read_stored_result(
+                    get_storage_for_object(result), result.key, transcript_job.type
+                )
+            )
+            summary_job.remote_job_id = _post_summary_job(summary_job, transcript)
+        except RedactedHTTPError as exc:
+            error = exc
+        except PayloadLimitExceeded as exc:
+            error = exc
+        except ValueError, KeyError, TypeError:
+            error = ValueError("Invalid summary service response")
+        except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+            # Upstream errors can include the submitted transcript.
+            error = RuntimeError("Creating summary job failed")
+        else:
+            summary_job.save(update_fields=["remote_job_id", "updated_at"])
+            return
+
+        if not isinstance(error, RetryableHTTPError) or (
+            submit_summary_job.request.retries
+            >= submit_summary_job.retry_kwargs["max_retries"]
+        ):
+            summary_job.mark_failed()
+
+    # Commit terminal failure before Celery handles the exception.
+    raise error from None
 
 
 def _complete_ai_job(
@@ -722,7 +775,7 @@ def _after_transcript_stored(ai_transcript_job, transcript, content):
             status=AiJobStatusChoices.PENDING,
             language=ai_transcript_job.language,
         )
-        _submit_summary_job(ai_summary_job, ai_transcript_job, transcript)
+        submit_summary_job.apply_async(args=[ai_summary_job.pk, ai_transcript_job.pk])
 
     if profile.send_notification_email:
         send_transcription_ready_email.apply_async(

@@ -28,6 +28,7 @@ from core.tasks.file import (
     create_transcription_job,
     handle_transcript_received,
     store_summary,
+    submit_summary_job,
 )
 from core.tasks.retry import DefinitiveHTTPError, RetryableHTTPError
 
@@ -316,6 +317,23 @@ def test_invalid_transcript_has_no_partial_result(content):
     retry.assert_not_called()
 
 
+def _service_response_job(file, operation):
+    """Create the job and identify the task that reads the acknowledgement."""
+    if operation == "transcribe":
+        job = create_transcription_job(file.pk)
+        return job, call_transcribe_service, [job.pk]
+    job = factories.AiFileJobFactory(
+        file=file,
+        type="transcript",
+        status=AiJobStatusChoices.SUCCESS
+        if operation == "docs"
+        else AiJobStatusChoices.PENDING,
+    )
+    if operation == "docs":
+        return job, create_document_in_docs, [job.pk]
+    return job, submit_summary_job, [job.remote_job_id, "https://example.com/result"]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["transcribe", "summarize", "docs"])
 @pytest.mark.parametrize("body_kind", ["valid", "oversized", "gzip", "invalid_json"])
@@ -338,30 +356,7 @@ def test_service_response_limits(settings, operation, body_kind):
         upload_bytes=b"audio",
         audio_extraction_state=FileAudioExtractionStateChoices.EXTRACTION_DONE,
     )
-    if operation == "transcribe":
-        job = create_transcription_job(file.pk)
-        task = call_transcribe_service
-        args = [job.pk]
-    else:
-        job = factories.AiFileJobFactory(
-            file=file,
-            type="transcript",
-            status=(
-                AiJobStatusChoices.SUCCESS
-                if operation == "docs"
-                else AiJobStatusChoices.PENDING
-            ),
-        )
-        task = (
-            create_document_in_docs
-            if operation == "docs"
-            else handle_transcript_received
-        )
-        args = (
-            [job.pk]
-            if operation == "docs"
-            else [job.remote_job_id, "https://example.com/result"]
-        )
+    job, task, args = _service_response_job(file, operation)
     transcript = b'{"segments":[{"text":"Hello","words":[]}],"word_segments":[]}'
     with (
         patch("core.tasks.file.session.post", return_value=response) as post,
@@ -372,6 +367,7 @@ def test_service_response_limits(settings, operation, body_kind):
         patch("core.tasks.file.AiFileJob.to_markdown", return_value="Transcript"),
         patch("core.tasks.file.get_profile_for_email") as profile,
         patch("core.tasks.file.analytics.capture_event"),
+        patch.object(submit_summary_job, "apply_async") as enqueue_summary,
         patch.object(task, "retry") as retry,
         patch.object(
             requests.Response,
@@ -382,6 +378,10 @@ def test_service_response_limits(settings, operation, body_kind):
     ):
         profile.return_value.auto_create_in_docs = False
         profile.return_value.send_notification_email = False
+        if operation == "summarize":
+            handle_transcript_received.apply(args=args, throw=True)
+            enqueue_summary.assert_called_once()
+            args = enqueue_summary.call_args.kwargs["args"]
         if body_kind == "valid":
             task.apply(args=args, throw=True)
         else:
