@@ -84,16 +84,23 @@ def _parse_response(content: bytes) -> WhisperXResponse:
 def _post_transcription(
     job: AiFileJob, url: str, audio: IO[bytes], request_id: str
 ) -> WhisperXResponse:
-    """Send Meet's multipart request and bound the response before parsing it."""
+    """Send Meet's multipart request with recording hints and parse a bounded response."""
     fields: list[tuple[str, str | tuple[str, IO[bytes], str]]] = [
         ("model", settings.TRANSCRIPTION_SERVICE_ASR_MODEL),
         ("timestamp_granularities", "word"),
         ("timestamp_granularities", "segment"),
         ("response_format", settings.TRANSCRIPTION_SERVICE_RESPONSE_FORMAT),
-        ("file", ("audio.ogg", audio, "audio/ogg")),
     ]
     if job.language:
         fields.append(("language", job.language))
+    if job.participant_count is not None:
+        fields.append(("diarization_num_speakers", str(job.participant_count)))
+    fields.extend(
+        [
+            ("audio_duration_seconds", str(job.file.duration_seconds)),
+            ("file", ("audio.ogg", audio, "audio/ogg")),
+        ]
+    )
     body = MultipartEncoder(fields)
     headers = {
         "Content-Type": body.content_type,
