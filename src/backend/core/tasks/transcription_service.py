@@ -157,24 +157,27 @@ def get_asr_model() -> str:
     ) or settings.TRANSCRIPTION_SERVICE_PAYLOAD.get("transcription_model", "")
 
 
-def transcribe(job: AiFileJob) -> tuple[WhisperXResponse, str, float]:
+def transcribe(
+    job: AiFileJob, *, transcription_prompt: str | None = None
+) -> tuple[WhisperXResponse, str, float]:
     """Return the transcript, request ID, and service call duration in seconds.
 
-    The job must reference validated audio. Raises sanitized HTTP or transcription
-    errors with diagnostic codes suitable for task results and audit events.
+    The job must reference validated audio. A resolved prompt overrides the configured
+    payload field. Raises sanitized errors suitable for task results and audit events.
     """
     if not settings.TRANSCRIPTION_SERVICE_BASE_URL or not get_asr_model():
         raise TranscriptionServiceError("transcription_service_not_configured")
     url = settings.TRANSCRIPTION_SERVICE_BASE_URL.rstrip("/") + "/audio/transcriptions"
     request_id = outbound_request_id()
+    payload = settings.TRANSCRIPTION_SERVICE_PAYLOAD
+    if transcription_prompt is not None:
+        payload = {**payload, "transcription_prompt": transcription_prompt}
     with TemporaryFile() as audio:
         _download_audio(job.validated_audio_job.source_job.output_object, audio)
         started = perf_counter_ns()
         error = None
         try:
-            transcript = _post_transcription(
-                job, url, audio, request_id, settings.TRANSCRIPTION_SERVICE_PAYLOAD
-            )
+            transcript = _post_transcription(job, url, audio, request_id, payload)
         except (RedactedHTTPError, TranscriptionServiceError) as exc:
             error = exc
             raise

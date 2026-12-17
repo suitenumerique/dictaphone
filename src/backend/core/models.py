@@ -8,14 +8,14 @@ Declare and configure the models for the Dictaphone core application
 import uuid
 from logging import getLogger
 from os.path import splitext
-from typing import List
+from typing import Any, List
 
 from django.conf import settings
 from django.contrib.auth import models as auth_models
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.core import validators
 from django.core.exceptions import ValidationError
-from django.core.validators import MinValueValidator
+from django.core.validators import DomainNameValidator, MinValueValidator
 from django.db import models, transaction
 from django.db.models import Case, F, OuterRef, Q, Subquery, Value, When
 from django.db.models.deletion import ProtectedError
@@ -29,8 +29,10 @@ from timezone_field import TimeZoneField
 
 from core.configuration import (
     filter_files_by_policy_cutoff,
+    get_email_domain,
     get_profile_for_email,
     get_profile_for_file,
+    normalize_email_domain,
 )
 from core.emails import normalize_email
 from core.enums import ISO_639_1_CHOICES
@@ -1103,6 +1105,99 @@ class AiJobFailureReasonChoices(models.TextChoices):
         _("Transcription rate limit exceeded"),
     )
     UNKNOWN_FAILURE = "UNKNOWN_FAILURE", _("Unknown failure")
+
+
+class TranscriptionPrompt(BaseModel):
+    """Reusable prompt for the experimental direct transcription service."""
+
+    name = models.CharField(max_length=255)
+    text = models.TextField()
+    is_default = models.BooleanField(
+        default=False,
+        help_text=_("Clear the current default before designating a new one."),
+    )
+
+    class Meta:
+        ordering = ("name", "pk")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("is_default",),
+                condition=Q(is_default=True),
+                name="transcription_prompt_single_default",
+                violation_error_message=_(
+                    "A default transcription prompt already exists."
+                ),
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+    @classmethod
+    def resolve(cls, user: User | None) -> str | None:
+        """Return the user, exact email domain, or default prompt in that order."""
+        if user is not None:
+            targets = Q(user=user)
+            if domain := get_email_domain(user.email):
+                targets |= Q(domain=domain)
+            prompt = (
+                TranscriptionPromptAssignment.objects.filter(targets)
+                .order_by(F("user_id").asc(nulls_last=True))
+                .values_list("prompt__text", flat=True)
+                .first()
+            )
+            if prompt is not None:
+                return prompt
+        return (
+            cls.objects.filter(is_default=True).values_list("text", flat=True).first()
+        )
+
+
+class TranscriptionPromptAssignment(models.Model):
+    """Associate one user or one normalized email domain with a prompt."""
+
+    prompt = models.ForeignKey(
+        TranscriptionPrompt, on_delete=models.CASCADE, related_name="assignments"
+    )
+    user = models.OneToOneField(User, on_delete=models.CASCADE, blank=True, null=True)
+    domain = models.CharField(
+        max_length=253,
+        unique=True,
+        blank=True,
+        null=True,
+        help_text=_("Enter an exact email domain, such as example.org."),
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(user__isnull=False, domain__isnull=True)
+                    | (Q(user__isnull=True, domain__isnull=False) & ~Q(domain=""))
+                ),
+                name="transcription_prompt_assignment_one_target",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return str(self.user) if self.user_id else self.domain or ""
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Normalize individual writes and let the database arbitrate uniqueness."""
+        self.clean()
+        super().save(*args, **kwargs)
+
+    def clean(self) -> None:
+        """Normalize like identity email lookups and require exactly one target."""
+        super().clean()
+        self.domain = normalize_email_domain(self.domain or "") or None
+        if (self.user_id is None) == (self.domain is None):
+            raise ValidationError(_("Choose either a user or an email domain."))
+        if self.domain is not None:
+            try:
+                DomainNameValidator()(self.domain)
+            except ValidationError as error:
+                raise ValidationError({"domain": error}) from error
 
 
 class TranscriptionRoute(models.TextChoices):

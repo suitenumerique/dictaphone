@@ -2,13 +2,19 @@
 
 from unittest.mock import patch
 
+from django.contrib.auth.models import Permission
 from django.urls import reverse
 
 import pytest
 from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core import factories
-from core.models import AccessBypassEmail, File
+from core.models import (
+    AccessBypassEmail,
+    File,
+    TranscriptionPrompt,
+    TranscriptionPromptAssignment,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -149,6 +155,96 @@ def test_admin_audits_access_bypass_email_lifecycle(
         [event] = find_events(events, action)
         assert event["event"]["outcome"] == "success"
         assert event["entity"]["target"]["id"] == str(entry.pk)
+
+
+def test_admin_audits_transcription_prompt_lifecycle(
+    audited_admin_client, django_capture_on_commit_callbacks
+):
+    """Manage a default prompt and keep prompt text out of audit events."""
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        created = audited_admin_client.post(
+            reverse("admin:core_transcriptionprompt_add"),
+            {"name": "Vocabulary", "text": "Private vocabulary", "is_default": "on"},
+        )
+        prompt = TranscriptionPrompt.objects.get(is_default=True)
+        updated = audited_admin_client.post(
+            reverse("admin:core_transcriptionprompt_change", args=[prompt.pk]),
+            {"name": "Vocabulary", "text": "Revised vocabulary"},
+        )
+        assert TranscriptionPrompt.resolve(None) is None
+        deleted = audited_admin_client.post(
+            reverse("admin:core_transcriptionprompt_delete", args=[prompt.pk]),
+            {"post": "yes"},
+        )
+    assert created.status_code == updated.status_code == deleted.status_code == 302
+    for verb in ("create", "update", "delete"):
+        [event] = find_events(events, f"admin.transcription_prompt.{verb}")
+        assert event["event"]["outcome"] == "success"
+        assert event["entity"]["target"]["id"] == str(prompt.pk)
+    assert "Private vocabulary" not in str(events)
+    assert "Revised vocabulary" not in str(events)
+
+
+@pytest.mark.parametrize("target", ["user", "domain"])
+def test_admin_replaces_transcription_prompt_assignment(
+    audited_admin_client, django_capture_on_commit_callbacks, target
+):
+    """Adding a second prompt for the same target updates the original assignment."""
+    first = TranscriptionPrompt.objects.create(name="One", text="First prompt")
+    second = TranscriptionPrompt.objects.create(name="Two", text="Second prompt")
+    user = factories.UserFactory(email="speaker@example.org")
+    target_data = {"user": user.pk} if target == "user" else {"domain": "EXAMPLE.org."}
+    add_url = reverse("admin:core_transcriptionpromptassignment_add")
+
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        created = audited_admin_client.post(
+            add_url, {"prompt": first.pk, **target_data}
+        )
+        assignment = TranscriptionPromptAssignment.objects.get()
+        replaced = audited_admin_client.post(
+            add_url, {"prompt": second.pk, **target_data}
+        )
+        assert TranscriptionPromptAssignment.objects.get().pk == assignment.pk
+        assert TranscriptionPrompt.resolve(user) == second.text
+        deleted = audited_admin_client.post(
+            reverse(
+                "admin:core_transcriptionpromptassignment_delete", args=[assignment.pk]
+            ),
+            {"post": "yes"},
+        )
+    assert created.status_code == replaced.status_code == deleted.status_code == 302
+    assert TranscriptionPrompt.resolve(user) is None
+    for verb in ("create", "update", "delete"):
+        [event] = find_events(events, f"admin.transcription_prompt_assignment.{verb}")
+        assert event["event"]["outcome"] == "success"
+        assert event["entity"]["target"]["id"] == str(assignment.pk)
+
+
+def test_admin_assignment_replacement_requires_change_permission(client):
+    """Add permission alone cannot overwrite an existing assignment."""
+    admin_user = factories.UserFactory(is_staff=True)
+    admin_user.user_permissions.add(
+        Permission.objects.get(codename="add_transcriptionpromptassignment")
+    )
+    client.force_login(admin_user)
+    first = TranscriptionPrompt.objects.create(name="One", text="First prompt")
+    second = TranscriptionPrompt.objects.create(name="Two", text="Second prompt")
+    assignment = TranscriptionPromptAssignment.objects.create(
+        domain="example.org", prompt=first
+    )
+
+    with capture_audit() as events:
+        response = client.post(
+            reverse("admin:core_transcriptionpromptassignment_add"),
+            {"prompt": second.pk, "domain": "example.org"},
+        )
+
+    assert response.status_code == 403
+    assignment.refresh_from_db()
+    assert assignment.prompt == first
+    [event] = find_events(events, "admin.transcription_prompt_assignment.update")
+    assert event["lasuite"]["outcome"] == "denied"
+    assert event["event"]["reason"] == "permission_denied"
 
 
 def test_user_admin_confirmed_deletion_is_audited(

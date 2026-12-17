@@ -17,7 +17,7 @@ from django.utils.translation import gettext_lazy as _
 from kombu.exceptions import KombuError
 from lasuite.future.logging.audit.admin import AuditedModelAdminMixin
 
-from . import models
+from . import admin_transcription_prompts, models
 from .admin_auditing import UserMergeAuditMixin
 from .audio_jobs import start_audio_extraction
 from .tasks.file import (
@@ -994,3 +994,6 @@ class AccessBypassEmailAdmin(AuditedModelAdminMixin, admin.ModelAdmin):
     list_filter = ("is_active",)
     search_fields = ("email", "note")
     readonly_fields = ("id", "created_at", "updated_at")
+
+
+admin_transcription_prompts.register(admin.site)

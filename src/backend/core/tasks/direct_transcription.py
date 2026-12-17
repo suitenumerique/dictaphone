@@ -20,6 +20,7 @@ from core.models import (
     AiJobStatusChoices,
     AiJobTypeChoices,
     FileLifecycleStateChoices,
+    TranscriptionPrompt,
     TranscriptionRoute,
 )
 from core.payloads import result_limit
@@ -35,6 +36,7 @@ from core.tasks.retry import (
     RetryableHTTPError,
     build_retry_task_options,
 )
+from core.webhook_models import WhisperXResponse
 
 from dictaphone.celery_app import app
 
@@ -108,13 +110,17 @@ class DirectTranscriptionTask(Task):  # pylint: disable=abstract-method
         super().after_return(*args, **kwargs)
 
 
-def _run_direct_transcription(job):
+def _run_direct_transcription(
+    job: AiFileJob,
+) -> tuple[bool, WhisperXResponse, bytes, float]:
     """Call the transcription service and commit the resulting bytes before any follow-ups."""
     if job.file.lifecycle_state != FileLifecycleStateChoices.ACTIVE:
         raise transcription_service.TranscriptionServiceError("file_not_active")
     if job.validated_audio_job is None or job.validated_audio_job.source_job is None:
         raise transcription_service.TranscriptionServiceError("audio_unavailable")
-    transcript, request_id, duration = transcription_service.transcribe(job)
+    transcript, request_id, duration = transcription_service.transcribe(
+        job, transcription_prompt=TranscriptionPrompt.resolve(job.file.creator)
+    )
     content = transcript.model_dump_json(exclude_unset=True).encode("utf-8")
     if len(content) > result_limit("transcript"):
         raise transcription_service.TranscriptionServiceError(

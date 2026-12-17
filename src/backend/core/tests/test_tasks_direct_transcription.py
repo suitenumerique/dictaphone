@@ -10,12 +10,15 @@ from botocore.exceptions import ClientError
 from celery.exceptions import Reject
 from kombu.exceptions import OperationalError
 from lasuite.future.logging.audit.testing import capture_audit, find_events
+from requests_toolbelt import MultipartDecoder
 
 from core import factories
 from core.analytics import AnalyticsEvent, UserFeatureFlag
 from core.models import (
     AiJobStatusChoices,
     FileAudioExtractionStateChoices,
+    TranscriptionPrompt,
+    TranscriptionPromptAssignment,
     TranscriptionRoute,
     TranscriptionUsage,
 )
@@ -56,6 +59,17 @@ def test_direct_transcription_commits_once(
 ):
     """Both flag sources select the same task and result publication is idempotent."""
     settings.EXPERIMENTAL_DIRECT_TRANSCRIPTION = env_enabled
+    settings.TRANSCRIPTION_SERVICE_PAYLOAD = {
+        **settings.TRANSCRIPTION_SERVICE_PAYLOAD,
+        "transcription_prompt": "Configured prompt",
+    }
+    if env_enabled:
+        prompt = TranscriptionPrompt.objects.create(
+            name="Recording vocabulary", text="Use the glossary terms."
+        )
+        TranscriptionPromptAssignment.objects.create(
+            user=transcript_job.file.creator, prompt=prompt
+        )
     service_call = responses.post(
         settings.TRANSCRIPTION_SERVICE_BASE_URL + "/audio/transcriptions",
         json={"segments": [{"text": "Test", "speaker": "SPEAKER_00"}]},
@@ -111,6 +125,20 @@ def test_direct_transcription_commits_once(
         == 1
     )
     assert service_call.call_count == 1
+    request = service_call.calls[0].request
+    parts = MultipartDecoder(request.body, request.headers["Content-Type"])
+    [sent_prompt] = [
+        part.content
+        for part in parts.parts
+        if part.headers[b"Content-Disposition"].endswith(b'name="transcription_prompt"')
+    ]
+    assert sent_prompt == (
+        b"Use the glossary terms." if env_enabled else b"Configured prompt"
+    )
+    assert settings.TRANSCRIPTION_SERVICE_PAYLOAD["transcription_prompt"] == (
+        "Configured prompt"
+    )
+    assert sent_prompt.decode() not in str(events)
     follow_up.assert_called_once()
     result = json.loads(follow_up.call_args.args[2])
     assert result["segments"][0]["words"] is None
