@@ -58,3 +58,16 @@ class JsonDictValue(values.DictValue):
         if not isinstance(parsed_value, dict):
             raise ValueError(self.message.format(value))
         return parsed_value
+
+
+class StringDictValue(JsonDictValue):
+    """Parse a dictionary of string keys and values from the environment."""
+
+    def to_python(self, value: str) -> dict[str, str]:
+        parsed = super().to_python(value)
+        if any(
+            not isinstance(key, str) or not isinstance(item, str)
+            for key, item in parsed.items()
+        ):
+            raise ValueError("Expected a dictionary of string keys and values")
+        return parsed

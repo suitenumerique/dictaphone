@@ -37,6 +37,7 @@ from dictaphone.values import (
     JsonDictValue,
     OptionalURLPrefixesValue,
     PositiveFloatValue,
+    StringDictValue,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -343,11 +344,9 @@ class Base(Configuration):
     EXPERIMENTAL_DIRECT_TRANSCRIPTION = values.BooleanValue(False, environ_prefix=None)
     TRANSCRIPTION_SERVICE_BASE_URL = values.Value("", environ_prefix=None)
     TRANSCRIPTION_SERVICE_API_KEY = SecretFileValue("", environ_prefix=None)
-    TRANSCRIPTION_SERVICE_ASR_MODEL = values.Value(
-        "openai/whisper-large-v3", environ_prefix=None
-    )
-    TRANSCRIPTION_SERVICE_RESPONSE_FORMAT = values.Value(
-        "diarized_json", environ_prefix=None
+    TRANSCRIPTION_SERVICE_PAYLOAD = StringDictValue(
+        {"model": "openai/whisper-large-v3", "response_format": "diarized_json"},
+        environ_prefix=None,
     )
     TRANSCRIPTION_SERVICE_CONNECT_TIMEOUT = values.PositiveIntegerValue(
         60, environ_prefix=None

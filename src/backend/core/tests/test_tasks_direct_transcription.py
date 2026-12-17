@@ -32,7 +32,10 @@ def fixture_transcript_job(settings):
     """Reserve a validated transcript job and configure the experimental endpoint."""
     settings.TRANSCRIPTION_SERVICE_BASE_URL = "https://transcription-service.example/v1"
     settings.TRANSCRIPTION_SERVICE_API_KEY = "transcription-service-test-token"
-    settings.TRANSCRIPTION_SERVICE_ASR_MODEL = "configured-asr-model"
+    settings.TRANSCRIPTION_SERVICE_PAYLOAD = {
+        "model": "configured-asr-model",
+        "response_format": "diarized_json",
+    }
     settings.AI_SUMMARY_ENABLED = False
     file = factories.FileFactory(
         upload_bytes=b"audio",
@@ -86,11 +89,10 @@ def test_direct_transcription_commits_once(
     assert [event["event"]["outcome"] for event in service_events] == ["success"], (
         service_events
     )
+    assert "asr_model" not in service_events[0]["lasuite"]["details"]
     transcript_job.refresh_from_db()
     assert transcript_job.transcription_route == TranscriptionRoute.DIRECT
-    assert (
-        transcript_job.transcription_model == settings.TRANSCRIPTION_SERVICE_ASR_MODEL
-    )
+    assert transcript_job.transcription_model == "configured-asr-model"
     assert transcript_job.status == AiJobStatusChoices.SUCCESS
     assert transcript_job.remote_job_id is None
     assert (

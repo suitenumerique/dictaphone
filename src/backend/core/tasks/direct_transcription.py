@@ -4,7 +4,6 @@ import logging
 from time import perf_counter_ns, time
 from typing import Any, override
 
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -125,7 +124,7 @@ def _run_direct_transcription(job):
         content,
         request_id=request_id,
         started_at_ns=perf_counter_ns(),
-        transcription_model=settings.TRANSCRIPTION_SERVICE_ASR_MODEL,
+        transcription_model=transcription_service.get_asr_model(),
     )
     return completed, transcript, content, duration
 
@@ -139,7 +138,7 @@ def _attempt_properties(
         "execution_time": round(time() - started_at, 2),
         "retries": retries,
         "audio_length": job.file.duration_seconds,
-        "asr_model": settings.TRANSCRIPTION_SERVICE_ASR_MODEL,
+        "asr_model": transcription_service.get_asr_model(),
     }
 
 

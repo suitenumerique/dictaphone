@@ -8,6 +8,7 @@ from typing import IO
 from unittest.mock import patch
 
 import pytest
+from requests_toolbelt import MultipartDecoder
 
 from core.models import AiFileJob, AudioJob, File, ObjectStorageObject
 from core.tasks import transcription_service
@@ -28,6 +29,72 @@ def mock_endpoint() -> Iterator[str]:
         finally:
             server.shutdown()
             thread.join()
+
+
+@pytest.mark.parametrize("language", ["fr", ""])
+def test_transcription_multipart_payload(settings, language: str) -> None:
+    """Verify configured fields and request-owned fields on the wire."""
+    settings.TRANSCRIPTION_SERVICE_BASE_URL = "https://transcription.example/v1"
+    settings.TRANSCRIPTION_SERVICE_PAYLOAD = {
+        "model": "custom-model",
+        "response_format": "custom-json",
+        "temperature": "0.1",
+        "transcription_language": "en",
+        "transcription_word_timestamps": "false",
+        "diarization_num_speakers": "7",
+        "audio_duration_seconds": "99",
+        "file": "replacement",
+    }
+    job = AiFileJob(
+        file=File(duration_seconds=1.5),
+        language=language,
+        participant_count=2 if language else None,
+        validated_audio_job=AudioJob(
+            source_job=AudioJob(output_object=ObjectStorageObject())
+        ),
+    )
+
+    def stage_audio(_source: ObjectStorageObject, stream: IO[bytes]) -> None:
+        stream.write(b"audio bytes")
+        stream.seek(0)
+
+    with (
+        patch.object(transcription_service, "_download_audio", side_effect=stage_audio),
+        patch.object(transcription_service, "log_service_call"),
+        patch.object(transcription_service.requests, "post") as post,
+    ):
+        response = post.return_value.__enter__.return_value
+        response.status_code = 200
+        response.headers = {}
+        response.iter_content.return_value = [b'{"segments": []}']
+        # Decode while the staged audio is still open.
+        parts = []
+
+        def capture_request(_url, *, data, headers, **_kwargs):
+            parts.extend(
+                MultipartDecoder(data.to_string(), headers["Content-Type"]).parts
+            )
+            return post.return_value
+
+        post.side_effect = capture_request
+        transcription_service.transcribe(job)
+
+    fields = {
+        part.headers[b"Content-Disposition"].split(b'"')[1].decode(): part.content
+        for part in parts
+    }
+    expected = {
+        "model": b"custom-model",
+        "response_format": b"custom-json",
+        "temperature": b"0.1",
+        "transcription_word_timestamps": b"true",
+        "audio_duration_seconds": b"1.5",
+        "file": b"audio bytes",
+    }
+    if language:
+        expected.update(transcription_language=b"fr", diarization_num_speakers=b"2")
+    assert fields == expected
+    assert len(parts) == len(expected)
 
 
 @pytest.mark.parametrize(

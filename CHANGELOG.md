@@ -16,7 +16,15 @@ and this project adheres to
 - ✨(backend) add pluggable analytics and user feature flags
 - ✨(backend) add a per-user rollout for the participant-count prompt
 - ✨(backend) add a command to clear cached analytics feature flags
+- ✨(backend) configure direct transcription request fields
 
 ### Fixed
 
 - 🔒(audio-extractor) pin django to the backend’s patched version
+
+### Upgrade notes
+
+- Move custom `TRANSCRIPTION_SERVICE_ASR_MODEL` and
+  `TRANSCRIPTION_SERVICE_RESPONSE_FORMAT` values to the `model` and
+  `response_format` keys in the `TRANSCRIPTION_SERVICE_PAYLOAD` JSON object.
+  Setting the object replaces the default payload, so include both keys.

@@ -82,26 +82,27 @@ def _parse_response(content: bytes) -> WhisperXResponse:
 
 
 def _post_transcription(
-    job: AiFileJob, url: str, audio: IO[bytes], request_id: str
+    job: AiFileJob,
+    url: str,
+    audio: IO[bytes],
+    request_id: str,
+    payload: dict[str, str],
 ) -> WhisperXResponse:
-    """Send Meet's multipart request with recording hints and parse a bounded response."""
-    fields: list[tuple[str, str | tuple[str, IO[bytes], str]]] = [
-        ("model", settings.TRANSCRIPTION_SERVICE_ASR_MODEL),
-        ("timestamp_granularities", "word"),
-        ("timestamp_granularities", "segment"),
-        ("response_format", settings.TRANSCRIPTION_SERVICE_RESPONSE_FORMAT),
-    ]
-    if job.language:
-        fields.append(("language", job.language))
-    if job.participant_count is not None:
-        fields.append(("diarization_num_speakers", str(job.participant_count)))
-    fields.extend(
-        [
-            ("audio_duration_seconds", str(job.file.duration_seconds)),
-            ("file", ("audio.ogg", audio, "audio/ogg")),
-        ]
+    """Send configured multipart fields with job hints and parse a bounded response."""
+    # The job owns its recording hints, including whether to omit them.
+    fields = {
+        **payload,
+        "transcription_language": job.language or None,
+        "transcription_word_timestamps": "true",
+        "diarization_num_speakers": (
+            str(job.participant_count) if job.participant_count is not None else None
+        ),
+        "audio_duration_seconds": str(job.file.duration_seconds),
+        "file": ("audio.ogg", audio, "audio/ogg"),
+    }
+    body = MultipartEncoder(
+        [(key, value) for key, value in fields.items() if value is not None]
     )
-    body = MultipartEncoder(fields)
     headers = {
         "Content-Type": body.content_type,
         "User-Agent": settings.APP_EXTERNAL_USER_AGENT,
@@ -149,16 +150,20 @@ def _post_transcription(
         ) from None
 
 
+def get_asr_model() -> str:
+    """Return the configured model or an empty string if none is set."""
+    return settings.TRANSCRIPTION_SERVICE_PAYLOAD.get(
+        "model", ""
+    ) or settings.TRANSCRIPTION_SERVICE_PAYLOAD.get("transcription_model", "")
+
+
 def transcribe(job: AiFileJob) -> tuple[WhisperXResponse, str, float]:
     """Return the transcript, request ID, and service call duration in seconds.
 
     The job must reference validated audio. Raises sanitized HTTP or transcription
     errors with diagnostic codes suitable for task results and audit events.
     """
-    if (
-        not settings.TRANSCRIPTION_SERVICE_BASE_URL
-        or not settings.TRANSCRIPTION_SERVICE_ASR_MODEL
-    ):
+    if not settings.TRANSCRIPTION_SERVICE_BASE_URL or not get_asr_model():
         raise TranscriptionServiceError("transcription_service_not_configured")
     url = settings.TRANSCRIPTION_SERVICE_BASE_URL.rstrip("/") + "/audio/transcriptions"
     request_id = outbound_request_id()
@@ -167,7 +172,9 @@ def transcribe(job: AiFileJob) -> tuple[WhisperXResponse, str, float]:
         started = perf_counter_ns()
         error = None
         try:
-            transcript = _post_transcription(job, url, audio, request_id)
+            transcript = _post_transcription(
+                job, url, audio, request_id, settings.TRANSCRIPTION_SERVICE_PAYLOAD
+            )
         except (RedactedHTTPError, TranscriptionServiceError) as exc:
             error = exc
             raise
@@ -181,7 +188,6 @@ def transcribe(job: AiFileJob) -> tuple[WhisperXResponse, str, float]:
                 request_id=request_id,
                 outcome=audit.Outcome.FAILURE if error else audit.Outcome.SUCCESS,
                 ai_job_id=str(job.pk),
-                asr_model=settings.TRANSCRIPTION_SERVICE_ASR_MODEL,
                 duration=duration,
                 error=error.code if error else None,
                 http_status=getattr(error, "status", None),
