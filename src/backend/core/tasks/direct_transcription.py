@@ -36,7 +36,6 @@ from core.tasks.retry import (
     RetryableHTTPError,
     build_retry_task_options,
 )
-from core.webhook_models import WhisperXResponse
 
 from dictaphone.celery_app import app
 
@@ -112,7 +111,7 @@ class DirectTranscriptionTask(Task):  # pylint: disable=abstract-method
 
 def _run_direct_transcription(
     job: AiFileJob,
-) -> tuple[bool, WhisperXResponse, bytes, float]:
+) -> tuple[bool, transcription_service.DirectTranscriptResult, bytes, float]:
     """Call the transcription service and commit the resulting bytes before any follow-ups."""
     if job.file.lifecycle_state != FileLifecycleStateChoices.ACTIVE:
         raise transcription_service.TranscriptionServiceError("file_not_active")
@@ -131,7 +130,7 @@ def _run_direct_transcription(
         content,
         request_id=request_id,
         started_at_ns=perf_counter_ns(),
-        transcription_model=transcription_service.get_asr_model(),
+        transcription_model=transcript.metadata.transcription_model,
     )
     return completed, transcript, content, duration
 

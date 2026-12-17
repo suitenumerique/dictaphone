@@ -10,11 +10,13 @@ from botocore.exceptions import ClientError
 from celery.exceptions import Reject
 from kombu.exceptions import OperationalError
 from lasuite.future.logging.audit.testing import capture_audit, find_events
+from requests import PreparedRequest
 from requests_toolbelt import MultipartDecoder
 
 from core import factories
 from core.analytics import AnalyticsEvent, UserFeatureFlag
 from core.models import (
+    AiFileJob,
     AiJobStatusChoices,
     FileAudioExtractionStateChoices,
     TranscriptionPrompt,
@@ -22,6 +24,7 @@ from core.models import (
     TranscriptionRoute,
     TranscriptionUsage,
 )
+from core.storage import get_storage_for_object
 from core.tasks import transcription_service
 from core.tasks.direct_transcription import transcribe_direct
 from core.tasks.file import (
@@ -52,18 +55,52 @@ def fixture_transcript_job(settings):
     return create_transcription_job(file.pk)
 
 
-@pytest.mark.parametrize("env_enabled", [True, False])
+@pytest.mark.parametrize(
+    ("env_enabled", "request_fields"),
+    [
+        (
+            True,
+            {
+                "model": "configured-asr-model",
+                "transcription_prompt": "Configured prompt",
+            },
+        ),
+        (
+            False,
+            {
+                "model": "configured-asr-model",
+                "transcription_prompt": "Configured prompt",
+            },
+        ),
+        (
+            False,
+            {
+                "transcription_model": "configured-asr-model",
+                "transcription_language": "de",
+                "diarization_num_speakers": "17",
+            },
+        ),
+    ],
+)
 @responses.activate
 def test_direct_transcription_commits_once(
-    settings, transcript_job, env_enabled, django_capture_on_commit_callbacks
-):
+    settings,
+    transcript_job,
+    env_enabled: bool,
+    request_fields: dict[str, str],
+    django_capture_on_commit_callbacks,
+) -> None:
     """Both flag sources select the same task and result publication is idempotent."""
     settings.EXPERIMENTAL_DIRECT_TRANSCRIPTION = env_enabled
     settings.TRANSCRIPTION_SERVICE_PAYLOAD = {
-        **settings.TRANSCRIPTION_SERVICE_PAYLOAD,
-        "transcription_prompt": "Configured prompt",
+        "response_format": "diarized_json",
+        **request_fields,
     }
+    configured_prompt = request_fields.get("transcription_prompt")
     if env_enabled:
+        AiFileJob.objects.filter(pk=transcript_job.pk).update(
+            participant_count=3, language="nl"
+        )
         prompt = TranscriptionPrompt.objects.create(
             name="Recording vocabulary", text="Use the glossary terms."
         )
@@ -72,7 +109,16 @@ def test_direct_transcription_commits_once(
         )
     service_call = responses.post(
         settings.TRANSCRIPTION_SERVICE_BASE_URL + "/audio/transcriptions",
-        json={"segments": [{"text": "Test", "speaker": "SPEAKER_00"}]},
+        json={
+            "segments": [{"text": "Test", "speaker": "SPEAKER_00"}],
+            "schema_version": 99,
+            "metadata": {
+                "transcription_model": "Untrusted service model",
+                "transcription_language": "en",
+                "transcription_prompt": "Untrusted service prompt",
+                "diarization_num_speakers": 9,
+            },
+        },
     )
 
     with (
@@ -125,24 +171,16 @@ def test_direct_transcription_commits_once(
         == 1
     )
     assert service_call.call_count == 1
-    request = service_call.calls[0].request
-    parts = MultipartDecoder(request.body, request.headers["Content-Type"])
-    [sent_prompt] = [
-        part.content
-        for part in parts.parts
-        if part.headers[b"Content-Disposition"].endswith(b'name="transcription_prompt"')
-    ]
-    assert sent_prompt == (
-        b"Use the glossary terms." if env_enabled else b"Configured prompt"
+    expected_prompt = "Use the glossary terms." if env_enabled else configured_prompt
+    _assert_transcription_metadata(
+        transcript_job, service_call.calls[0].request, expected_prompt
     )
-    assert settings.TRANSCRIPTION_SERVICE_PAYLOAD["transcription_prompt"] == (
-        "Configured prompt"
+    assert settings.TRANSCRIPTION_SERVICE_PAYLOAD.get("transcription_prompt") == (
+        configured_prompt
     )
-    assert sent_prompt.decode() not in str(events)
+    if expected_prompt is not None:
+        assert expected_prompt not in str(events)
     follow_up.assert_called_once()
-    result = json.loads(follow_up.call_args.args[2])
-    assert result["segments"][0]["words"] is None
-    assert result["word_segments"] == []
     capture_generation.assert_called_once()
     assert capture_generation.call_args.args == (
         AnalyticsEvent.TRANSCRIPT_GENERATION_SUCCESS,
@@ -168,6 +206,43 @@ def test_direct_transcription_commits_once(
     assert processed["event"]["outcome"] == "success"
     assert processed["lasuite"]["details"]["task_id"] == "direct-task"
     assert find_events(events, "file.ai_job.transcript.result.store")
+
+
+def _assert_transcription_metadata(
+    job: AiFileJob, request: PreparedRequest, expected_prompt: str | None
+) -> None:
+    """Verify the versioned S3 transcript records the actual multipart fields."""
+    parts = MultipartDecoder(request.body, request.headers["Content-Type"])
+    sent_fields = {
+        part.headers[b"Content-Disposition"].rsplit(b'"', 2)[1]: part.content.decode()
+        for part in parts.parts
+        if b"; filename=" not in part.headers[b"Content-Disposition"]
+    }
+    assert sent_fields.get(b"transcription_prompt") == expected_prompt
+    sent_model = sent_fields.get(b"model") or sent_fields[b"transcription_model"]
+    result_object = job.result_object
+    with get_storage_for_object(result_object).open(result_object.key, "rb") as stored:
+        result = json.load(stored)
+    assert result["schema_version"] == 1
+    metadata = result["metadata"]
+    assert metadata.keys().isdisjoint(result.keys())
+    assert metadata["transcription_model"] == sent_model == job.transcription_model
+    assert (
+        metadata["transcription_language"]
+        == sent_fields.get(b"transcription_language")
+        == (job.language or None)
+    )
+    sent_count = sent_fields.get(b"diarization_num_speakers")
+    assert metadata["diarization_num_speakers"] == job.participant_count
+    assert sent_count == (
+        None if job.participant_count is None else str(job.participant_count)
+    )
+    assert result["segments"][0]["words"] is None
+    assert result["word_segments"] == []
+    if expected_prompt is None:
+        assert "transcription_prompt" not in metadata
+    else:
+        assert metadata["transcription_prompt"] == expected_prompt
 
 
 @pytest.mark.parametrize(

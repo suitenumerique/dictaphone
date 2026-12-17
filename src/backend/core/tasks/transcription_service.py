@@ -5,13 +5,14 @@ import logging
 from collections import Counter
 from tempfile import TemporaryFile
 from time import perf_counter_ns
-from typing import IO
+from typing import IO, Literal
 
 from django.conf import settings
 
 import requests
 from botocore.exceptions import BotoCoreError, ClientError
 from lasuite.future.logging import audit
+from pydantic import BaseModel
 from requests_toolbelt import MultipartEncoder
 
 from core import analytics
@@ -43,6 +44,23 @@ class RetryableTranscriptionError(TranscriptionServiceError):
     """A transient transcription failure outside the HTTP request."""
 
 
+class TranscriptionMetadata(BaseModel):
+    """Model, language, speaker count, and optional prompt from the direct request."""
+
+    transcription_model: str
+    # Null records that the request left language or speaker detection automatic.
+    transcription_language: str | None
+    diarization_num_speakers: int | None
+    transcription_prompt: str | None = None
+
+
+class DirectTranscriptResult(WhisperXResponse):
+    """Versioned transcript with metadata from the successful direct request."""
+
+    schema_version: Literal[1]
+    metadata: TranscriptionMetadata
+
+
 def _download_audio(obj: ObjectStorageObject, audio: IO[bytes]) -> None:
     """Stage audio on disk so the multipart upload can stream with a known length."""
     endpoint_url = None
@@ -66,15 +84,33 @@ def _download_audio(obj: ObjectStorageObject, audio: IO[bytes]) -> None:
         raise RetryableTranscriptionError("audio_download_failed") from None
 
 
-def _parse_response(content: bytes) -> WhisperXResponse:
-    """Validate the transcript without including response values in errors."""
+def _parse_response(
+    content: bytes,
+    *,
+    request_payload: dict[str, str],
+    transcription_language: str | None,
+    diarization_num_speakers: int | None,
+) -> DirectTranscriptResult:
+    """Validate the transcript and attach metadata from the outgoing request."""
     try:
         payload = json.loads(content)
         # Endpoints can omit either representation when alignment is unavailable.
         payload.setdefault("word_segments", [])
         for segment in payload["segments"]:
             segment.setdefault("words", None)
-        return WhisperXResponse.model_validate(payload)
+        # The app owns the schema version and records the request, even if echoed.
+        payload["schema_version"] = 1
+        metadata = {
+            "transcription_model": get_asr_model(request_payload),
+            "transcription_language": transcription_language,
+            "diarization_num_speakers": diarization_num_speakers,
+        }
+        if (
+            transcription_prompt := request_payload.get("transcription_prompt")
+        ) is not None:
+            metadata["transcription_prompt"] = transcription_prompt
+        payload["metadata"] = metadata
+        return DirectTranscriptResult.model_validate(payload)
     except AttributeError, KeyError, TypeError, ValueError:
         raise TranscriptionServiceError(
             "transcription_service_invalid_response"
@@ -87,15 +123,19 @@ def _post_transcription(
     audio: IO[bytes],
     request_id: str,
     payload: dict[str, str],
-) -> WhisperXResponse:
+) -> DirectTranscriptResult:
     """Send configured multipart fields with job hints and parse a bounded response."""
     # The job owns its recording hints, including whether to omit them.
+    transcription_language = job.language or None
+    diarization_num_speakers = job.participant_count
     fields = {
         **payload,
-        "transcription_language": job.language or None,
+        "transcription_language": transcription_language,
         "transcription_word_timestamps": "true",
         "diarization_num_speakers": (
-            str(job.participant_count) if job.participant_count is not None else None
+            str(diarization_num_speakers)
+            if diarization_num_speakers is not None
+            else None
         ),
         "audio_duration_seconds": str(job.file.duration_seconds),
         "file": ("audio.ogg", audio, "audio/ogg"),
@@ -135,7 +175,12 @@ def _post_transcription(
                 raise error_class(
                     "transcription_service_http_error", url, status=status
                 )
-            return _parse_response(read_response(response, result_limit("transcript")))
+            return _parse_response(
+                read_response(response, result_limit("transcript")),
+                request_payload=payload,
+                transcription_language=transcription_language,
+                diarization_num_speakers=diarization_num_speakers,
+            )
     except PayloadLimitExceeded:
         raise TranscriptionServiceError(
             "transcription_service_response_too_large"
@@ -150,26 +195,27 @@ def _post_transcription(
         ) from None
 
 
-def get_asr_model() -> str:
-    """Return the configured model or an empty string if none is set."""
-    return settings.TRANSCRIPTION_SERVICE_PAYLOAD.get(
-        "model", ""
-    ) or settings.TRANSCRIPTION_SERVICE_PAYLOAD.get("transcription_model", "")
+def get_asr_model(payload: dict[str, str] | None = None) -> str:
+    """Return the request's model, defaulting to the configured request payload."""
+    if payload is None:
+        payload = settings.TRANSCRIPTION_SERVICE_PAYLOAD
+    return payload.get("model", "") or payload.get("transcription_model", "")
 
 
 def transcribe(
     job: AiFileJob, *, transcription_prompt: str | None = None
-) -> tuple[WhisperXResponse, str, float]:
+) -> tuple[DirectTranscriptResult, str, float]:
     """Return the transcript, request ID, and service call duration in seconds.
 
     The job must reference validated audio. A resolved prompt overrides the configured
-    payload field. Raises sanitized errors suitable for task results and audit events.
+    payload field. The transcript records the model, language, prompt, and speaker count.
+    Raises sanitized errors suitable for task results and audit events.
     """
-    if not settings.TRANSCRIPTION_SERVICE_BASE_URL or not get_asr_model():
+    payload = settings.TRANSCRIPTION_SERVICE_PAYLOAD
+    if not settings.TRANSCRIPTION_SERVICE_BASE_URL or not get_asr_model(payload):
         raise TranscriptionServiceError("transcription_service_not_configured")
     url = settings.TRANSCRIPTION_SERVICE_BASE_URL.rstrip("/") + "/audio/transcriptions"
     request_id = outbound_request_id()
-    payload = settings.TRANSCRIPTION_SERVICE_PAYLOAD
     if transcription_prompt is not None:
         payload = {**payload, "transcription_prompt": transcription_prompt}
     with TemporaryFile() as audio:
