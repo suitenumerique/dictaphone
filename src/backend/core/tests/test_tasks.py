@@ -33,6 +33,7 @@ from core.tasks.file import (
     submit_summary_job,
 )
 from core.tasks.retry import (
+    DefinitiveHTTPError,
     RetryableHTTPError,
     build_retry_task_options,
 )
@@ -833,6 +834,7 @@ def test_task_create_document_in_docs_read_timeout_is_ignored(
 @pytest.mark.parametrize(
     "error_type",
     [
+        requests.ConnectTimeout,
         requests.ConnectionError,
         requests.exceptions.ChunkedEncodingError,
         requests.exceptions.ContentDecodingError,
@@ -854,11 +856,13 @@ def test_task_create_document_in_docs_body_read_failure(
     if status_code == 201 or error_type is requests.ReadTimeout:
         create_document_in_docs(job.id)
     else:
-        with pytest.raises(error_type) as exc_info:
-            create_document_in_docs(job.id)
-        assert exc_info.value is error
+        result = create_document_in_docs.apply(args=[job.id], throw=False)
+        assert isinstance(result.result, DefinitiveHTTPError)
+        assert error_type.__name__ in str(result.result)
+        assert str(error) not in str(result.result)
 
     response.close.assert_called_once_with()
+    mock_post.assert_called_once()
     job.refresh_from_db()
     assert job.docs_app_id is None
     assert not job.docs_creation_in_progress
@@ -934,12 +938,7 @@ def test_build_retry_task_options_uses_settings(settings):
 )
 def test_network_tasks_share_retry_configuration(task, settings):
     """Network tasks should all use the shared retry settings."""
-    expected = (
-        requests.RequestException
-        if task is create_document_in_docs
-        else RetryableHTTPError
-    )
-    assert task.autoretry_for == (expected,)
+    assert task.autoretry_for == (RetryableHTTPError,)
     assert task.retry_backoff == settings.CELERY_TASK_RETRY_BACKOFF_SECONDS
     assert task.retry_backoff_max == settings.CELERY_TASK_RETRY_BACKOFF_MAX_SECONDS
     assert task.retry_jitter == settings.CELERY_TASK_RETRY_JITTER

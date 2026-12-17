@@ -830,115 +830,119 @@ def store_summary(remote_job_id, url):
         logger.info("Summary stored for file %s & url %r", file.id, redact_url(url))
 
 
+def _post_document_to_docs(
+    ai_job: AiFileJob, url: str, request_id: str
+) -> requests_lib.Response:
+    """Submit the transcript and return the open response for the caller to close."""
+    file = ai_job.file
+    creator = file.creator
+    return session.post(
+        url,
+        json={
+            "title": file.title,
+            "content": ai_job.to_markdown(creator.language),
+            "email": creator.email,
+            "sub": creator.sub,
+            "send_notification_email": True,
+        },
+        headers={
+            "Authorization": f"Bearer {settings.DOCS_SERVER_TO_SERVER_API_KEY}",
+            "X-Request-ID": request_id,
+        },
+        timeout=(20, 3 * 60),
+        stream=True,
+    )
+
+
 @app.task(
     queue=BACKEND_QUEUE,
-    **build_retry_task_options(autoretry_for=(requests_lib.RequestException,)),
+    **build_retry_task_options(autoretry_for=(RetryableHTTPError,)),
 )
 def create_document_in_docs(ai_job_id):
-    """
-    Create a document in Docs for a given file.
-    """
-    ai_job = AiFileJob.objects.prefetch_related("file", "file__creator").get(
-        pk=ai_job_id
-    )
-    if ai_job is None or ai_job.type != AiJobTypeChoices.TRANSCRIPT:
+    """Claim the transcript, create its Docs document, and save the link."""
+    jobs = AiFileJob.objects.filter(pk=ai_job_id, type=AiJobTypeChoices.TRANSCRIPT)
+    ai_job = jobs.select_related("file__creator").first()
+    if ai_job is None:
         logger.warning("No AI file job found for job ID: %s", ai_job_id)
         return
 
+    file = ai_job.file
     if ai_job.docs_app_id is not None:
-        logger.info("Document already exists in Docs for file %s", ai_job.file.id)
+        logger.info("Document already exists in Docs for file %s", file.id)
         return
 
     # A worker may receive a job that was queued before Docs was disabled.
-    if not get_profile_for_email(ai_job.file.creator.email).docs_integration_enabled:
+    if not get_profile_for_email(file.creator.email).docs_integration_enabled:
         return
 
-    claimed = AiFileJob.objects.filter(
-        pk=ai_job.pk,
-        docs_app_id__isnull=True,
-        docs_creation_in_progress=False,
+    docs_url = urljoin(settings.DOCS_BASE_URL, "/api/v1.0/documents/create-for-owner/")
+    request_id = outbound_request_id()
+    claimed = jobs.filter(
+        docs_app_id__isnull=True, docs_creation_in_progress=False
     ).update(docs_creation_in_progress=True)
     if not claimed:
         raise DocumentCreationAlreadyInProgress(
             f"Document creation is already in progress for AI job {ai_job.id}"
         )
 
-    docs_url = urljoin(settings.DOCS_BASE_URL, "/api/v1.0/documents/create-for-owner/")
-    request_id = outbound_request_id()
+    response = None
     saved_docs_id = None
     failure_code = "push_failed"
     service_call_started_at = perf_counter_ns()
     try:
-        content = ai_job.to_markdown(ai_job.file.creator.language)
-        response = session.post(
-            docs_url,
-            json={
-                "title": ai_job.file.title,
-                "content": content,
-                "email": ai_job.file.creator.email,
-                "sub": ai_job.file.creator.sub,
-                "send_notification_email": True,
-            },
-            headers={
-                "Authorization": f"Bearer {settings.DOCS_SERVER_TO_SERVER_API_KEY}",
-                "X-Request-ID": request_id,
-            },
-            timeout=(20, 3 * 60),
-            stream=True,
-        )
+        response = _post_document_to_docs(ai_job, docs_url, request_id)
         if response.status_code != 201:
             logger.error(
                 "Failed to create document in Docs for file %s: HTTP %s",
-                ai_job.file.id,
+                file.id,
                 response.status_code,
             )
 
-        try:
-            response_body = read_response(
-                response, settings.PAYLOAD_SERVICE_RESPONSE_MAX_BYTES, check_status=True
-            )
-        except requests_lib.ReadTimeout:
-            raise
-        except requests_lib.RequestException:
-            if response.status_code != 201:
-                raise
-            failure_code = "response_unreadable"
-            logger.error(
-                "Failed to read created Docs document response for file %s, "
-                "do not retry to avoid creating multiple files on docs",
-                ai_job.file.id,
-            )
-            return
-
+        response_body = read_response(
+            response, settings.PAYLOAD_SERVICE_RESPONSE_MAX_BYTES, check_status=True
+        )
         docs_app_id = json.loads(response_body)["id"]
+        jobs.update(docs_app_id=docs_app_id)
+        saved_docs_id = docs_app_id
         logger.info(
             "Document created in Docs for file %s => %s (in docs)",
-            ai_job.file.id,
+            file.id,
             docs_app_id,
         )
-        AiFileJob.objects.filter(pk=ai_job.pk).update(
-            docs_app_id=docs_app_id,
-        )
-        saved_docs_id = docs_app_id
     except requests_lib.ReadTimeout:
         failure_code = "remote_outcome_unknown"
         logger.error(
             "Request to Docs timed out for file %s, "
             "do not considering this a failure to avoid creating multiple files on docs",
-            ai_job.file.id,
+            file.id,
         )
-        # We will "just" lose the link between the job and docs id but that's ok
+        # Docs may have created the document before the read timed out.
         return
-    except requests_lib.RequestException:
-        AiFileJob.objects.filter(pk=ai_job.pk).update(docs_creation_in_progress=False)
-        raise
+    except requests_lib.RequestException as exc:
+        if response is not None and response.status_code == 201:
+            failure_code = "response_unreadable"
+            logger.error(
+                "Failed to read created Docs document response for file %s, "
+                "do not retry to avoid creating multiple files on docs",
+                file.id,
+            )
+            return
+
+        # A read failure or a gateway/server error can follow document creation.
+        safe_to_replay = (
+            response is None and isinstance(exc, requests_lib.ConnectTimeout)
+        ) or (exc.response is not None and exc.response.status_code == 429)
+        raise safe_request_error(
+            exc,
+            "Creating Docs document failed",
+            docs_url,
+            replay_safe=safe_to_replay,
+        ) from None
     finally:
-        AiFileJob.objects.filter(pk=ai_job.pk).update(
-            docs_creation_in_progress=False,
-        )
+        jobs.update(docs_creation_in_progress=False)
         log_service_call(
             "file.ai_job.transcript.docs_integration.create",
-            ai_job.file,
+            file,
             docs_url,
             "docs",
             request_id=request_id,
