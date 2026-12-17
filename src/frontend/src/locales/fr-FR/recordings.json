@@ -157,6 +157,12 @@
   },
   "transcript": {
     "title": "Transcription",
+    "details": "Détails de la transcription",
+    "model": "Modèle de transcription",
+    "requestedSpeakerCount": "Nombre d’intervenants demandé",
+    "requestedLanguage": "Langue demandée",
+    "automaticDetection": "Détection automatique",
+    "prompt": "Consigne de transcription",
     "segmentsAriaLabel": "Segments de transcription",
     "segmentSeekAriaLabel": "Aller à {{timestamp}} ({{speaker}})",
     "noSpeaker": "Intervenant inconnu",

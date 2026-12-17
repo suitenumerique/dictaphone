@@ -1,7 +1,7 @@
 import { AiJobFailureAlert } from './AiJobFailureAlert'
 import { RateLimitNotice } from '@/features/ui/components/RateLimitNotice'
 import { isRateLimitError } from '@/api/rateLimits'
-import { useTranscript } from '@/features/ai-jobs/api/fetch.ts'
+import type { useTranscript } from '@/features/ai-jobs/api/fetch.ts'
 import { Fragment, useCallback, useEffect, useMemo, useRef } from 'react'
 import {
   buildTranscriptViewSegments,
@@ -18,6 +18,7 @@ import { useFormattedProcessingDuration } from '@/features/ai-jobs/utils/useForm
 
 export function Transcript({
   lastAiJobTranscript,
+  transcriptQ,
   hasAiJobs,
   audioExtractionState,
   currentTime,
@@ -25,6 +26,7 @@ export function Transcript({
   setTranscriptSegments,
 }: {
   lastAiJobTranscript: ApiAiJob | null
+  transcriptQ: ReturnType<typeof useTranscript>
   hasAiJobs: boolean
   audioExtractionState: ApiAudioExtractionState
   currentTime: number
@@ -45,8 +47,6 @@ export function Transcript({
     },
     []
   )
-
-  const transcriptQ = useTranscript(lastAiJobTranscript)
 
   const transcriptSegments = useMemo(
     () => buildTranscriptViewSegments(transcriptQ.data),

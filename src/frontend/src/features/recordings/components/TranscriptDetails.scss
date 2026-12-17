@@ -1,0 +1,30 @@
+// Keep the full button hit area without increasing the metadata row height.
+.transcript__details-control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 0;
+}
+
+.c__tooltip.transcript__details-tooltip {
+  box-sizing: border-box;
+  width: max-content;
+  // Leave room for the info button, its tooltip gap, and the page padding.
+  max-width: min(28rem, calc(100vw - 4rem));
+}
+
+.transcript__details-tooltip .c__tooltip__content {
+  min-width: 0;
+  max-height: min(24rem, 55vh);
+  overflow: auto;
+}
+
+.transcript__details {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.transcript__details-field {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -8,6 +8,7 @@ import {
 } from '@/features/ui/preview/audio-player/AudioPlayer.tsx'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Transcript } from '@/features/recordings/components/Transcript.tsx'
+import { TranscriptDetails } from '@/features/recordings/components/TranscriptDetails.tsx'
 import { getMainAiJobs } from '@/features/ai-jobs/utils/getMainAiJobs.ts'
 import { Badge, Spinner, useResponsive } from '@gouvfr-lasuite/ui-components'
 import {
@@ -30,6 +31,7 @@ import { ApiAiJob } from '@/features/ai-jobs/api/types.ts'
 import {
   useCreateInDocsMutation,
   useOpenInDocsMutation,
+  useTranscript,
 } from '@/features/ai-jobs/api/fetch.ts'
 import { useLocation } from 'wouter'
 import { intervalToDuration } from 'date-fns'
@@ -154,6 +156,8 @@ export default function RecordingPage({
     [recordingQ.data?.ai_jobs]
   )
 
+  const transcriptQ = useTranscript(lastAiJobTranscript)
+
   const seekTo = useCallback((seconds: number) => {
     playerRef.current?.seekTo(seconds)
     setCurrentTime(seconds)
@@ -273,59 +277,66 @@ export default function RecordingPage({
           </div>
           <div className="recording-page__main-content__metadata">
             <h1 className="recording-page__title">{recording.title}</h1>
-            <div
-              className="recording-page__metadata"
-              aria-label={t('metadata.ariaLabel')}
-            >
-              <p className="recording-page__metadata__item">
-                <Calendar2
-                  className="recording-page__metadata__item__icon"
-                  aria-hidden="true"
-                />
-                <span>
-                  {t('shared:utils.formatDate', {
-                    value: recording.created_at,
-                  })}
-                </span>
-              </p>
-              <p className="recording-page__metadata__item">
-                <Clock
-                  className="recording-page__metadata__item__icon"
-                  aria-hidden="true"
-                />
-                <span>
-                  {t('shared:utils.duration', {
-                    duration: intervalToDuration({
-                      start: 0,
-                      end: Math.max(recording.duration_seconds || 1, 1) * 1000,
-                    }),
-                  })}
-                </span>
-              </p>
-              <Tooltip
-                content={t('metadata.dataPolicyTooltip', {
-                  originalDataKeptFor:
-                    data?.data_policy?.original_file_data_delete_after_days,
-                  transcriptDataKeptFor:
-                    data?.data_policy?.file_auto_hard_delete_after_days,
-                })}
+            <div className="recording-page__metadata-row">
+              <div
+                className="recording-page__metadata"
+                aria-label={t('metadata.ariaLabel')}
               >
-                <p className="recording-page__metadata__item warning">
-                  <ClockArrowCirclepath
+                <p className="recording-page__metadata__item">
+                  <Calendar2
                     className="recording-page__metadata__item__icon"
                     aria-hidden="true"
                   />
                   <span>
-                    {recording.lifecycle_state === 'active'
-                      ? t('metadata.audioKeptUntil', {
-                          value: recording.original_file_file_delete_at,
-                        })
-                      : t('metadata.fileKeptUntil', {
-                          value: recording.will_auto_delete_at,
-                        })}
+                    {t('shared:utils.formatDate', {
+                      value: recording.created_at,
+                    })}
                   </span>
                 </p>
-              </Tooltip>
+                <p className="recording-page__metadata__item">
+                  <Clock
+                    className="recording-page__metadata__item__icon"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {t('shared:utils.duration', {
+                      duration: intervalToDuration({
+                        start: 0,
+                        end:
+                          Math.max(recording.duration_seconds || 1, 1) * 1000,
+                      }),
+                    })}
+                  </span>
+                </p>
+                <Tooltip
+                  content={t('metadata.dataPolicyTooltip', {
+                    originalDataKeptFor:
+                      data?.data_policy?.original_file_data_delete_after_days,
+                    transcriptDataKeptFor:
+                      data?.data_policy?.file_auto_hard_delete_after_days,
+                  })}
+                >
+                  <p className="recording-page__metadata__item warning">
+                    <ClockArrowCirclepath
+                      className="recording-page__metadata__item__icon"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {recording.lifecycle_state === 'active'
+                        ? t('metadata.audioKeptUntil', {
+                            value: recording.original_file_file_delete_at,
+                          })
+                        : t('metadata.fileKeptUntil', {
+                            value: recording.will_auto_delete_at,
+                          })}
+                    </span>
+                  </p>
+                </Tooltip>
+              </div>
+              <TranscriptDetails
+                key={lastAiJobTranscript?.id}
+                transcript={transcriptQ.data}
+              />
             </div>
           </div>
           {recording.lifecycle_state === 'active' && recording.url && (
@@ -347,6 +358,7 @@ export default function RecordingPage({
         <div className="recording-page__main-content">
           <Transcript
             lastAiJobTranscript={lastAiJobTranscript}
+            transcriptQ={transcriptQ}
             hasAiJobs={recording.ai_jobs.length > 0}
             audioExtractionState={recording.audio_extraction_state}
             seekTo={seekTo}

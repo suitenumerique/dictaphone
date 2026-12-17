@@ -156,6 +156,12 @@
   },
   "transcript": {
     "title": "Transcript",
+    "details": "Transcription details",
+    "model": "Transcription model",
+    "requestedSpeakerCount": "Requested speaker count",
+    "requestedLanguage": "Requested language",
+    "automaticDetection": "Automatic detection",
+    "prompt": "Transcription prompt",
     "segmentsAriaLabel": "Transcript segments",
     "segmentSeekAriaLabel": "Seek to {{timestamp}} ({{speaker}})",
     "noSpeaker": "Unknown speaker",

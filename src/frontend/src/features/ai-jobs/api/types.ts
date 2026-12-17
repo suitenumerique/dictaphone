@@ -40,4 +40,18 @@ export type Segment = {
 export type WhisperXResponse = {
   segments: Segment[]
   word_segments: WordSegment[]
-}
+} & (
+  | {
+      schema_version?: never
+      metadata?: never
+    }
+  | {
+      schema_version: 1
+      metadata: {
+        transcription_model: string
+        transcription_language?: string | null
+        transcription_prompt?: string
+        diarization_num_speakers?: number | null
+      }
+    }
+)

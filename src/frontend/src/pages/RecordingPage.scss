@@ -72,8 +72,16 @@ $mobile: map.get($themes, 'default', 'globals', 'breakpoints', 'xs');
     margin: unset;
   }
 
+  &__metadata-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   &__metadata {
     display: flex;
+    flex: 1;
+    min-width: 0;
     flex-direction: row;
     flex-wrap: wrap;
     gap: 16px;
