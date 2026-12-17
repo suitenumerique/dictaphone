@@ -19,40 +19,51 @@ from core.auditing import log_service_call, outbound_request_id
 from core.models import AiFileJob, ObjectStorageObject
 from core.payloads import PayloadLimitExceeded, read_response, result_limit
 from core.storage import get_storage_bucket_name, get_storage_for_object
+from core.tasks.retry import (
+    DefinitiveHTTPError,
+    RedactedHTTPError,
+    RetryableHTTPError,
+    is_retryable_http_status,
+    safe_request_error,
+)
 from core.webhook_models import WhisperXResponse
 
 logger = logging.getLogger(__name__)
 
 
 class TranscriptionServiceError(Exception):
-    """An error safe for logs and Sentry, with no upstream input or response."""
+    """A definitive local or validation failure with a safe diagnostic code."""
 
-    def __init__(
-        self, code: str, *, retryable: bool = False, status: int | None = None
-    ) -> None:
+    def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
-        self.retryable = retryable
-        self.status = status
+
+
+class RetryableTranscriptionError(TranscriptionServiceError):
+    """A transient transcription failure outside the HTTP request."""
 
 
 def _download_audio(obj: ObjectStorageObject, audio: IO[bytes]) -> None:
     """Stage audio on disk so the multipart upload can stream with a known length."""
+    endpoint_url = None
     try:
         storage = get_storage_for_object(obj)
-        storage.connection.meta.client.download_fileobj(
-            get_storage_bucket_name(storage), obj.key, audio
-        )
+        client = storage.connection.meta.client
+        endpoint_url = client.meta.endpoint_url
+        client.download_fileobj(get_storage_bucket_name(storage), obj.key, audio)
         audio.seek(0)
     except ClientError as exc:
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-        raise TranscriptionServiceError(
-            "audio_download_failed", retryable=status not in {403, 404}, status=status
+        error_class = (
+            RetryableHTTPError
+            if status is None or is_retryable_http_status(status)
+            else DefinitiveHTTPError
+        )
+        raise error_class(
+            "audio_download_failed", endpoint_url, type(exc).__name__, status
         ) from None
     except BotoCoreError, OSError:
-        raise TranscriptionServiceError(
-            "audio_download_failed", retryable=True
-        ) from None
+        raise RetryableTranscriptionError("audio_download_failed") from None
 
 
 def _parse_response(content: bytes) -> WhisperXResponse:
@@ -105,30 +116,37 @@ def _post_transcription(
             stream=True,
         ) as response:
             status = response.status_code
+            if status == 400:
+                raise DefinitiveHTTPError("corrupted_audio_file", url, status=status)
             if not 200 <= status < 300:
-                raise TranscriptionServiceError(
-                    "corrupted_audio_file"
-                    if status == 400
-                    else "transcription_service_http_error",
-                    retryable=status in {408, 429} or status >= 500,
-                    status=status,
+                error_class = (
+                    RetryableHTTPError
+                    if is_retryable_http_status(status)
+                    else DefinitiveHTTPError
+                )
+                raise error_class(
+                    "transcription_service_http_error", url, status=status
                 )
             return _parse_response(read_response(response, result_limit("transcript")))
     except PayloadLimitExceeded:
         raise TranscriptionServiceError(
             "transcription_service_response_too_large"
         ) from None
-    except requests.RequestException, OSError:
-        raise TranscriptionServiceError(
-            "transcription_service_transport_error", retryable=True
+    except requests.RequestException as exc:
+        raise safe_request_error(
+            exc, "transcription_service_transport_error", url
+        ) from None
+    except OSError:
+        raise RetryableTranscriptionError(
+            "transcription_service_transport_error"
         ) from None
 
 
 def transcribe(job: AiFileJob) -> tuple[WhisperXResponse, str, float]:
     """Return the transcript, request ID, and service call duration in seconds.
 
-    The job must reference validated audio. Raises TranscriptionServiceError
-    for service configuration, download, or transcription failures.
+    The job must reference validated audio. Raises sanitized HTTP or transcription
+    errors with diagnostic codes suitable for task results and audit events.
     """
     if (
         not settings.TRANSCRIPTION_SERVICE_BASE_URL
@@ -143,7 +161,7 @@ def transcribe(job: AiFileJob) -> tuple[WhisperXResponse, str, float]:
         error = None
         try:
             transcript = _post_transcription(job, url, audio, request_id)
-        except TranscriptionServiceError as exc:
+        except (RedactedHTTPError, TranscriptionServiceError) as exc:
             error = exc
             raise
         finally:
@@ -159,7 +177,7 @@ def transcribe(job: AiFileJob) -> tuple[WhisperXResponse, str, float]:
                 asr_model=settings.TRANSCRIPTION_SERVICE_ASR_MODEL,
                 duration=duration,
                 error=error.code if error else None,
-                http_status=error.status if error else None,
+                http_status=getattr(error, "status", None),
             )
     return transcript, request_id, round(duration / 1e9, 2)
 

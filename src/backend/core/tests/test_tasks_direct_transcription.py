@@ -6,6 +6,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 import responses
+from botocore.exceptions import ClientError
+from celery.exceptions import Reject
 from kombu.exceptions import OperationalError
 from lasuite.future.logging.audit.testing import capture_audit, find_events
 
@@ -20,6 +22,7 @@ from core.models import (
 from core.tasks import transcription_service
 from core.tasks.direct_transcription import transcribe_direct
 from core.tasks.file import call_transcribe_service, create_transcription_job
+from core.tasks.retry import DefinitiveHTTPError, RetryableHTTPError
 
 pytestmark = pytest.mark.django_db
 
@@ -109,10 +112,17 @@ def test_direct_transcription_commits_once(
     assert find_events(events, "file.ai_job.transcript.result.store")
 
 
-@pytest.mark.parametrize(("http_status", "attempts"), [(400, 1), (503, 2)])
+@pytest.mark.parametrize(
+    ("http_status", "attempts", "error_class"),
+    [
+        (400, 1, DefinitiveHTTPError),
+        (501, 1, DefinitiveHTTPError),
+        (503, 2, RetryableHTTPError),
+    ],
+)
 @responses.activate
 def test_direct_transcription_falls_back(
-    settings, transcript_job, http_status, attempts
+    settings, transcript_job, http_status, attempts, error_class
 ):
     """Reuse the reserved job and quota after permanent errors or exhausted retries."""
     settings.EXPERIMENTAL_DIRECT_TRANSCRIPTION = True
@@ -130,13 +140,22 @@ def test_direct_transcription_falls_back(
     with (
         patch.object(transcribe_direct, "apply_async") as enqueue,
         patch("core.tasks.transcription_service.capture") as capture,
-        patch("core.tasks.direct_transcription.sentry_sdk.capture_exception") as sentry,
         capture_audit() as events,
     ):
         call_transcribe_service(transcript_job.pk)
         result = transcribe_direct.apply(args=enqueue.call_args.args[0], throw=False)
 
-    assert result.successful(), result.result
+    assert result.failed()
+    assert isinstance(result.result, error_class)
+    assert result.result.code == (
+        "corrupted_audio_file"
+        if http_status == 400
+        else "transcription_service_http_error"
+    )
+    assert result.result.status == http_status
+    assert result.result.upstream_url == (
+        settings.TRANSCRIPTION_SERVICE_BASE_URL + "/audio/transcriptions"
+    )
     transcript_job.refresh_from_db()
     assert transcript_job.transcription_route == TranscriptionRoute.FALLBACK
     assert transcript_job.remote_job_id == "fallback-job"
@@ -157,8 +176,7 @@ def test_direct_transcription_falls_back(
     assert find_events(
         events, "experimental.file.ai_job.transcript.direct.fallback.enqueue"
     )
-    sentry.assert_called_once()
-    assert secret_body not in str(sentry.call_args)
+    assert secret_body not in str(result.result)
     assert secret_body not in json.dumps(events)
     assert settings.TRANSCRIPTION_SERVICE_API_KEY not in json.dumps(events)
 
@@ -180,10 +198,93 @@ def test_fallback_dispatch_resumes_after_broker_error(transcript_job):
             call_transcribe_service, "delay", side_effect=[OperationalError(), None]
         ) as fallback,
     ):
-        transcribe_direct.apply(args=args, throw=False)
+        with pytest.raises(Reject) as rejected:
+            transcribe_direct.apply(args=args, throw=False)
+        assert rejected.value.requeue
         transcribe_direct.apply(args=args, throw=True)
 
     direct.assert_called_once()
     assert fallback.call_count == 2
     transcript_job.refresh_from_db()
     assert transcript_job.transcription_route == TranscriptionRoute.FALLBACK
+
+
+@responses.activate
+def test_direct_transcription_recovers_without_dispatching_fallback(
+    settings, transcript_job
+):
+    """Celery retries a transient service failure and keeps the direct route."""
+    transcript_job.transcription_route = TranscriptionRoute.DIRECT
+    transcript_job.save(update_fields=["transcription_route"])
+    url = settings.TRANSCRIPTION_SERVICE_BASE_URL + "/audio/transcriptions"
+    unavailable = responses.post(url, status=503)
+    successful = responses.post(url, json={"segments": [{"text": "Test"}]})
+    with patch.object(call_transcribe_service, "delay") as fallback:
+        result = transcribe_direct.apply(
+            args=[str(transcript_job.pk), time()], throw=False
+        )
+
+    assert result.successful(), result.result
+    assert unavailable.call_count == successful.call_count == 1
+    transcript_job.refresh_from_db()
+    assert transcript_job.transcription_route == TranscriptionRoute.DIRECT
+    assert transcript_job.status == AiJobStatusChoices.SUCCESS
+    fallback.assert_not_called()
+
+
+def test_direct_transcription_requeues_when_retry_publish_fails():
+    """Native retry keeps the original delivery if the broker is unavailable."""
+    signature = Mock()
+    signature.apply_async.side_effect = OperationalError()
+    transcribe_direct.push_request(called_directly=False)
+    try:
+        with (
+            patch.object(
+                transcribe_direct, "signature_from_request", return_value=signature
+            ),
+            pytest.raises(Reject) as rejected,
+        ):
+            transcribe_direct.retry(
+                exc=RetryableHTTPError("transcription_service_http_error", status=503)
+            )
+        assert rejected.value.requeue
+    finally:
+        transcribe_direct.pop_request()
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(409, 2), (502, 1), (None, 2)])
+def test_audio_download_uses_configured_retry_statuses(
+    settings, transcript_job, status, attempts
+):
+    """Apply the shared allowlist to S3 responses before falling back."""
+    settings.HTTP_RETRYABLE_STATUS_LIST = frozenset({409})
+    transcript_job.transcription_route = TranscriptionRoute.DIRECT
+    transcript_job.save(update_fields=["transcription_route"])
+    storage = Mock()
+    client = storage.connection.meta.client
+    client.meta.endpoint_url = "https://storage.example"
+    client.download_fileobj.side_effect = ClientError(
+        {
+            "Error": {"Code": "DownloadFailed"},
+            "ResponseMetadata": {} if status is None else {"HTTPStatusCode": status},
+        },
+        "GetObject",
+    )
+    with (
+        patch.object(
+            transcription_service, "get_storage_for_object", return_value=storage
+        ),
+        patch.object(
+            transcription_service, "get_storage_bucket_name", return_value="results"
+        ),
+        patch.object(call_transcribe_service, "delay") as fallback,
+    ):
+        result = transcribe_direct.apply(
+            args=[str(transcript_job.pk), time()], throw=False
+        )
+
+    error_class = RetryableHTTPError if attempts > 1 else DefinitiveHTTPError
+    assert isinstance(result.result, error_class)
+    assert result.result.status == status
+    assert client.download_fileobj.call_count == attempts
+    fallback.assert_called_once_with(transcript_job.pk)

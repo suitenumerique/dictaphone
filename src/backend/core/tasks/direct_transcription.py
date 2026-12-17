@@ -2,14 +2,14 @@
 
 import logging
 from time import perf_counter_ns, time
+from typing import Any, override
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-import sentry_sdk
-from celery.exceptions import Reject
-from celery.utils.time import get_exponential_backoff_interval
+from celery import Task, signals
+from celery.exceptions import Reject, Retry
 from kombu.exceptions import KombuError
 from lasuite.future.logging import audit
 
@@ -29,6 +29,11 @@ from core.tasks.file import (
     _after_transcript_stored,
     _complete_ai_job,
     call_transcribe_service,
+)
+from core.tasks.retry import (
+    RedactedHTTPError,
+    RetryableHTTPError,
+    build_retry_task_options,
 )
 
 from dictaphone.celery_app import app
@@ -81,20 +86,26 @@ def _dispatch_fallback(job, task_id):
     audit_direct_transcription(job, "fallback.enqueue", task_id=task_id)
 
 
-def _retry_direct_transcription(task, error, started_at):
-    countdown = get_exponential_backoff_interval(
-        factor=settings.CELERY_TASK_RETRY_BACKOFF_SECONDS,
-        retries=task.request.retries,
-        maximum=settings.CELERY_TASK_RETRY_BACKOFF_MAX_SECONDS,
-        full_jitter=settings.CELERY_TASK_RETRY_JITTER,
-    )
-    try:
-        raise task.retry(
-            exc=error, countdown=countdown, kwargs={"started_at": started_at}
-        )
-    except Reject:
-        # Celery normally discards the original delivery if retry publication fails.
-        raise Reject("Transcription retry enqueue failed", requeue=True) from None
+class DirectTranscriptionTask(Task):  # pylint: disable=abstract-method
+    """Keep the original delivery if Celery cannot publish a retry or fallback."""
+
+    @override
+    def retry(self, *args: Any, **kwargs: Any) -> Retry:
+        """Forward Celery's retry options and requeue on broker publish failure."""
+        try:
+            return super().retry(*args, **kwargs)
+        except Reject:
+            # Celery's default rejection discards the delivery on publish failure.
+            raise Reject("Transcription retry enqueue failed", requeue=True) from None
+
+    @override
+    def after_return(self, *args: Any, **kwargs: Any) -> None:
+        """Requeue the delivery if the failure handler could not enqueue fallback."""
+        # Celery catches exceptions from signal receivers. Reject from the task hook
+        # so the worker requeues the original delivery and resumes the handoff.
+        if getattr(self.request, "fallback_dispatch_failed", False):
+            raise Reject("Transcription fallback enqueue failed", requeue=True)
+        super().after_return(*args, **kwargs)
 
 
 def _run_direct_transcription(job):
@@ -119,18 +130,39 @@ def _run_direct_transcription(job):
     return completed, transcript, content, duration
 
 
+def _attempt_properties(
+    job: AiFileJob, queued_at: float, started_at: float, retries: int
+) -> dict[str, str | int | float]:
+    """Build analytics properties from wall-clock times carried across retries."""
+    return {
+        "queuing_time": round(started_at - queued_at, 2),
+        "execution_time": round(time() - started_at, 2),
+        "retries": retries,
+        "audio_length": job.file.duration_seconds,
+        "asr_model": settings.TRANSCRIPTION_SERVICE_ASR_MODEL,
+    }
+
+
 @app.task(
+    base=DirectTranscriptionTask,
     bind=True,
     name=DIRECT_TRANSCRIPTION_TASK,
     queue=TRANSCRIPTION_QUEUE,
     acks_late=True,
     reject_on_worker_lost=True,
     ignore_result=True,
-    max_retries=settings.CELERY_TASK_RETRY_MAX_RETRIES,
+    **build_retry_task_options(
+        autoretry_for=(
+            RetryableHTTPError,
+            transcription_service.RetryableTranscriptionError,
+        )
+    ),
 )
 def transcribe_direct(self, job_id, queued_at, *, started_at=None):
-    """Transcribe a reserved job or send it to the standard route after final failure."""
+    """Transcribe a reserved job, or resume a fallback handoff on redelivery."""
     started_at = time() if started_at is None else started_at
+    # Native autoretry builds the next delivery from the request's arguments.
+    self.request.kwargs = {**self.request.kwargs, "started_at": started_at}
     job = _get_direct_transcript_job(job_id)
     if job is None:
         return
@@ -140,61 +172,66 @@ def transcribe_direct(self, job_id, queued_at, *, started_at=None):
     if job.transcription_route != TranscriptionRoute.DIRECT:
         return
 
-    error = None
     try:
         completed, transcript, content, duration = _run_direct_transcription(job)
-    except transcription_service.TranscriptionServiceError as exc:
-        error = exc
+    except RedactedHTTPError, transcription_service.TranscriptionServiceError:
+        raise
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         # Do not let storage SDK errors, validation inputs or request data reach Celery.
         logger.warning(
             "Direct transcription %s failed (%s)", job.pk, type(exc).__name__
         )
-        error = transcription_service.TranscriptionServiceError(
-            "direct_transcription_failed", retryable=True
-        )
+        raise transcription_service.RetryableTranscriptionError(
+            "direct_transcription_failed"
+        ) from None
 
-    properties = {
-        "queuing_time": round(started_at - queued_at, 2),
-        "execution_time": round(time() - started_at, 2),
-        "retries": self.request.retries,
-        "audio_length": job.file.duration_seconds,
-        "asr_model": settings.TRANSCRIPTION_SERVICE_ASR_MODEL,
-    }
-    if error is not None:
-        if (
-            error.retryable
-            and self.request.retries < settings.CELERY_TASK_RETRY_MAX_RETRIES
-        ):
-            _retry_direct_transcription(self, error, started_at)
-        if _switch_to_fallback(job):
-            audit_direct_transcription(
-                job, "fallback", task_id=self.request.id, error=error.code
-            )
-            transcription_service.capture(
-                job,
-                analytics.AnalyticsEvent.TRANSCRIPT_FAILURE,
-                self.request.id,
-                error_code=error.code,
-                exception_type=type(error).__name__,
-                **properties,
-            )
-            # Report a fresh exception with safe fields and no transport exception chain.
-            with sentry_sdk.new_scope() as scope:
-                scope.set_tag("transcription_error", error.code)
-                scope.set_extra("ai_job_id", str(job.pk))
-                scope.set_extra("http_status", error.status)
-                sentry_sdk.capture_exception(
-                    transcription_service.TranscriptionServiceError(error.code)
-                )
-            _dispatch_fallback(job, self.request.id)
-    elif completed:
+    if completed:
         transcription_service.capture(
             job,
             analytics.AnalyticsEvent.TRANSCRIPT_SUCCESS,
             self.request.id,
             transcription_time=duration,
-            **properties,
+            **_attempt_properties(job, queued_at, started_at, self.request.retries),
             **transcription_service.transcript_properties(transcript),
         )
         _after_transcript_stored(job, transcript, content)
+
+
+@signals.task_failure.connect(sender=transcribe_direct)
+def handle_direct_transcription_failure(
+    sender: DirectTranscriptionTask,
+    task_id: str,
+    exception: BaseException,
+    args: tuple[Any, ...] | list[Any],
+    kwargs: dict[str, Any],
+    **_: object,
+) -> None:
+    """Commit and dispatch fallback after a definitive failure or retry exhaustion."""
+    job_id = args[0] if args else kwargs["job_id"]
+    job = _get_direct_transcript_job(job_id)
+    if job is None or not _switch_to_fallback(job):
+        return
+
+    error_code = (
+        exception.code
+        if isinstance(
+            exception,
+            (RedactedHTTPError, transcription_service.TranscriptionServiceError),
+        )
+        else "direct_transcription_failed"
+    )
+    audit_direct_transcription(job, "fallback", task_id=task_id, error=error_code)
+    queued_at = args[1] if len(args) > 1 else kwargs["queued_at"]
+    started_at = kwargs.get("started_at", time())
+    transcription_service.capture(
+        job,
+        analytics.AnalyticsEvent.TRANSCRIPT_FAILURE,
+        task_id,
+        error_code=error_code,
+        exception_type=type(exception).__name__,
+        **_attempt_properties(job, queued_at, started_at, sender.request.retries),
+    )
+    try:
+        _dispatch_fallback(job, task_id)
+    except Reject:
+        sender.request.fallback_dispatch_failed = True
