@@ -1,5 +1,6 @@
 """File listing refreshes analytics once per hour for each user and client source."""
 
+import socket
 from unittest import mock
 
 from django.core.cache import cache
@@ -49,6 +50,7 @@ def test_list_sets_access_status_person_property(
         event="files_listed",
         distinct_id=str(user.pk),
         properties={
+            "_hostname": socket.gethostname(),
             "client_source": "web",
             "$set": {
                 "name": user.full_name,

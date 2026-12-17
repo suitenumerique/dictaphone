@@ -1,7 +1,9 @@
 """PostHog implementation of the analytics backend protocol."""
 
 import logging
+import socket
 from collections.abc import Mapping
+from functools import cached_property
 from typing import Any
 
 from django.contrib.auth.models import AnonymousUser
@@ -48,6 +50,11 @@ class PostHogAnalytics(AnalyticsBackend):
             return None
         return str(user.pk)
 
+    @cached_property
+    def _hostname(self) -> str:
+        """Return the host name once for this analytics backend instance."""
+        return socket.gethostname()
+
     def identify(self, user: User, properties: dict[str, Any] | None = None) -> None:
         """Associate traits (email, name, ...) with an identified user."""
         distinct_id = self._distinct_id(user)
@@ -75,7 +82,7 @@ class PostHogAnalytics(AnalyticsBackend):
             self._client.capture(
                 distinct_id=distinct_id,
                 event=str(event),
-                properties=properties or {},
+                properties={**(properties or {}), "_hostname": self._hostname},
             )
         except Exception:  # pylint: disable=broad-exception-caught
             logger.exception("PostHog capture failed for event %s", event)
