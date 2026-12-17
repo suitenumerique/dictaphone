@@ -818,6 +818,8 @@ def _after_transcript_stored(ai_transcript_job, transcript, content):
             status=AiJobStatusChoices.PENDING,
             language=ai_transcript_job.language,
         )
+        # If publishing exhausts its retries, the summary stays pending.
+        # Transcript redelivery skips the completed job, so it cannot enqueue the summary again.
         submit_summary_job.apply_async(args=[ai_summary_job.pk, ai_transcript_job.pk])
 
     if profile.send_notification_email:
