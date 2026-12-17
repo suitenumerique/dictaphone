@@ -31,7 +31,7 @@ from sentry_sdk.integrations.logging import ignore_logger
 from core.authentication.proxies import _trusted_networks
 from core.configuration import get_runtime_configuration
 
-from dictaphone.sentry import scrub_urls
+from dictaphone.sentry import before_send, scrub_urls
 from dictaphone.values import (
     HTTPStatusSetValue,
     JsonDictValue,
@@ -1150,8 +1150,8 @@ class Base(Configuration):
             sentry_sdk.init(
                 include_local_variables=False,
                 max_request_body_size="never",
-                before_send=scrub_urls,
-                before_send_transaction=scrub_urls,
+                before_send=before_send,
+                before_send_transaction=before_send,
                 before_breadcrumb=scrub_urls,
                 dsn=cls.SENTRY_DSN,
                 environment=cls.__name__.lower(),

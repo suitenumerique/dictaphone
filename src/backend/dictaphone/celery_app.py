@@ -10,7 +10,7 @@ from celery import Celery, signals
 from configurations.importer import install
 from sentry_sdk.integrations.celery import CeleryIntegration
 
-from dictaphone.sentry import scrub_urls
+from dictaphone.sentry import before_send, scrub_urls
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -65,8 +65,8 @@ def init_sentry(**_kwargs):
         sentry_sdk.init(
             include_local_variables=False,
             max_request_body_size="never",
-            before_send=scrub_urls,
-            before_send_transaction=scrub_urls,
+            before_send=before_send,
+            before_send_transaction=before_send,
             before_breadcrumb=scrub_urls,
             dsn=sentry_dsn,
             environment=environ.get("DJANGO_CONFIGURATION", "Development").lower(),
@@ -88,8 +88,8 @@ def init_sentry_in_worker(**_kwargs):
         sentry_sdk.init(
             include_local_variables=False,
             max_request_body_size="never",
-            before_send=scrub_urls,
-            before_send_transaction=scrub_urls,
+            before_send=before_send,
+            before_send_transaction=before_send,
             before_breadcrumb=scrub_urls,
             dsn=sentry_dsn,
             environment=environ.get("DJANGO_CONFIGURATION", "Development").lower(),

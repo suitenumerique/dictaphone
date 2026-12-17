@@ -6,6 +6,7 @@ from unittest.mock import patch
 from urllib.parse import quote
 
 import pytest
+import requests
 import sentry_sdk
 from rest_framework.test import APIClient
 from sentry_sdk.integrations.logging import LoggingIntegration
@@ -14,10 +15,11 @@ from sentry_sdk.transport import Transport
 from core import factories
 from core.models import AiJobStatusChoices, AiJobTypeChoices
 from core.tasks.file import handle_transcript_received, store_summary
+from core.tasks.retry import RedactedHTTPError, safe_request_error
 from core.tests.test_payloads import response_for
 
 from dictaphone import celery_app
-from dictaphone.sentry import scrub_urls
+from dictaphone.sentry import before_send, scrub_urls
 
 
 def test_sentry_scrubs_nested_and_encoded_urls():
@@ -25,6 +27,9 @@ def test_sentry_scrubs_nested_and_encoded_urls():
     event = {
         "message": "https://user:password@example.com/file?signature=SECRET#part",
         "breadcrumbs": ["https%3A%2F%2Fexample.com%2Ffile%3Fsignature%3DSECRET"],
+        "spans": [
+            {"data": {"http.query": "signature=SECRET", "url.fragment": "SECRET"}}
+        ],
     }
     result = str(scrub_urls(event))
     assert "SECRET" not in result
@@ -128,13 +133,14 @@ def test_celery_sentry_initializers_apply_privacy_settings(monkeypatch, initiali
     options = init.call_args.kwargs
     assert options["include_local_variables"] is False
     assert options["max_request_body_size"] == "never"
-    assert options["before_send"] is scrub_urls
-    assert options["before_send_transaction"] is scrub_urls
+    assert options["before_send"] is before_send
+    assert options["before_send_transaction"] is before_send
     assert options["before_breadcrumb"] is scrub_urls
 
 
-def test_sentry_capture_scrubs_event_and_breadcrumb():
-    """Scrub signed URLs from captured Sentry events and breadcrumbs."""
+@pytest.mark.parametrize("status", [403, 503])
+def test_sentry_captures_redacted_upstream_endpoint(status):
+    """Keep the upstream endpoint without leaking HTTP payloads or credentials."""
     envelopes = []
 
     class MemoryTransport(Transport):
@@ -144,20 +150,57 @@ def test_sentry_capture_scrubs_event_and_breadcrumb():
             """Store a captured envelope for inspection."""
             envelopes.append(envelope)
 
+    sensitive = "SEC" + "RET"
+    url = f"https://service:{sensitive}@example.com/file?key={sensitive}#{sensitive}"
+    headers = {"Authorization": f"Bearer {sensitive}"}
+    response = requests.Response()
+    response.status_code = status
+    response.request = requests.Request(
+        "POST", url, headers=headers, data=sensitive
+    ).prepare()
+
+    def add_request(event, _hint):
+        event["request"] = {
+            "url": url,
+            "headers": headers,
+            "query_string": f"key={sensitive}",
+            "data": sensitive,
+        }
+        return event
+
     with sentry_sdk.isolation_scope() as scope:
         client = sentry_sdk.Client(
             dsn="https://public@example.com/1",
             transport=MemoryTransport(),
             default_integrations=False,
-            before_send=scrub_urls,
+            before_send=before_send,
             before_breadcrumb=scrub_urls,
             include_local_variables=False,
         )
         scope.set_client(client)
-        sentry_sdk.add_breadcrumb(message="https://example.com/file?token=SECRET")
-        sentry_sdk.capture_event({"message": "https://example.com/file?token=SECRET"})
+        scope.add_event_processor(add_request)
+        scope.set_extra(
+            "celery-job",
+            {"task": "download", "args": [url], "kwargs": {"contents": sensitive}},
+        )
+        sentry_sdk.add_breadcrumb(message=url, data={"http.query": f"key={sensitive}"})
+        try:
+            try:
+                raise requests.HTTPError(sensitive, response=response)
+            except requests.HTTPError as error:
+                raise safe_request_error(error, "Download failed", url) from None
+        except RedactedHTTPError as error:
+            sentry_sdk.capture_exception(error)
+
         event = envelopes[0].items[0].payload.json
-        assert "SECRET" not in json.dumps(event)
+        assert sensitive not in json.dumps(event)
+        assert event["extra"]["upstream_url"] == "https://example.com/file?[redacted]"
+        assert event["extra"]["celery-job"] == {"task": "download"}
+        [exception] = event["exception"]["values"]
+        assert "https://" not in exception["value"]
+        assert exception["type"] == (
+            "DefinitiveHTTPError" if status == 403 else "RetryableHTTPError"
+        )
         assert event["breadcrumbs"]["values"][0]["message"] == (
             "https://example.com/file?[redacted]"
         )
