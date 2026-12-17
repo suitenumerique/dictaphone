@@ -14,6 +14,8 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 
 - Use clear names and straightforward control flow. Simplify code that needs a
   long explanation, then document the constraints that remain.
+- Prefer adding or updating Python type hints for parameters and return values
+  when editing existing functions or methods or adding new ones.
 - Add or update docstrings or JSDoc for new or changed APIs with non-obvious
   contracts. Describe relevant preconditions, return values, side effects,
   ownership, and failure behavior.
