@@ -1,6 +1,7 @@
 """Dedicated Celery workflow for experimental direct transcription."""
 
 import logging
+from functools import partial
 from time import perf_counter_ns, time
 from typing import Any, override
 
@@ -157,7 +158,13 @@ def _attempt_properties(
         )
     ),
 )
-def transcribe_direct(self, job_id, queued_at, *, started_at=None):
+def transcribe_direct(
+    self: DirectTranscriptionTask,
+    job_id: str,
+    queued_at: float,
+    *,
+    started_at: float | None = None,
+) -> None:
     """Transcribe a reserved job, or resume a fallback handoff on redelivery."""
     started_at = time() if started_at is None else started_at
     # Native autoretry builds the next delivery from the request's arguments.
@@ -185,6 +192,12 @@ def transcribe_direct(self, job_id, queued_at, *, started_at=None):
         ) from None
 
     if completed:
+        transaction.on_commit(
+            partial(
+                audit_direct_transcription, job, "process", task_id=self.request.id
+            ),
+            robust=True,
+        )
         transcription_service.capture(
             job,
             analytics.AnalyticsEvent.TRANSCRIPT_SUCCESS,
@@ -219,9 +232,13 @@ def handle_direct_transcription_failure(
         )
         else "direct_transcription_failed"
     )
+    audit_direct_transcription(
+        job, "process", outcome=audit.Outcome.FAILURE, task_id=task_id, error=error_code
+    )
     audit_direct_transcription(job, "fallback", task_id=task_id, error=error_code)
     queued_at = args[1] if len(args) > 1 else kwargs["queued_at"]
     started_at = kwargs.get("started_at", time())
+    # Fallback still owns the pending job. Report only the direct attempt here.
     transcription_service.capture(
         job,
         analytics.AnalyticsEvent.TRANSCRIPT_FAILURE,

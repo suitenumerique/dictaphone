@@ -31,11 +31,16 @@ from lasuite.future.logging import audit
 from pydantic import ValidationError
 
 from core import analytics
+from core.analytics.transcription import (
+    capture_transcript_generation_failure,
+    capture_transcript_generation_success,
+)
 from core.auditing import (
     audit_direct_transcription,
-    file_target,
+    audit_result_publication,
     log_service_call,
     outbound_request_id,
+    result_publication_audit_fields,
 )
 from core.configuration import get_profile_for_email
 from core.external_sources import fetch_external_source
@@ -320,7 +325,7 @@ def _queue_direct_transcription(job):
     transaction.on_commit(report_enqueue, robust=True)
 
 
-def _admit_transcription(job, route):
+def _admit_transcription(job: AiFileJob, route: TranscriptionRoute) -> bool:
     """Apply the same audio and quota checks to both routes."""
     try:
         _validate_transcription_audio(job.file, job.validated_audio_job)
@@ -340,6 +345,8 @@ def _admit_transcription(job, route):
         audit_direct_transcription(
             job, "admit", outcome=audit.Outcome.DENIED, error=job.failure_reason
         )
+    if route in {TranscriptionRoute.DIRECT, TranscriptionRoute.FALLBACK}:
+        capture_transcript_generation_failure(job, job.failure_reason)
     return False
 
 
@@ -375,6 +382,7 @@ def call_transcribe_service(ai_job_id):
         file = ai_job.file
         validation = ai_job.validated_audio_job
         submission_started_at = perf_counter_ns()
+        route = None
         try:
             route = _transcription_route(ai_job)
             if not _admit_transcription(ai_job, route):
@@ -449,12 +457,26 @@ def call_transcribe_service(ai_job_id):
                 error = safe_request_error(
                     exc, "Transcription submission failed", submit_url
                 )
-            if (
+            terminal = (
                 not isinstance(error, RetryableHTTPError)
                 or call_transcribe_service.request.retries
                 >= call_transcribe_service.retry_kwargs["max_retries"]
+            )
+            if (
+                terminal
+                and ai_job.mark_failed()
+                and route
+                in {
+                    TranscriptionRoute.DIRECT,
+                    TranscriptionRoute.FALLBACK,
+                }
             ):
-                ai_job.mark_failed()
+                error_code = (
+                    "direct_transcription_preparation_failed"
+                    if route == TranscriptionRoute.DIRECT
+                    else "transcription_submission_failed"
+                )
+                capture_transcript_generation_failure(ai_job, error_code)
             logger.error(
                 "Submitting transcript job %s failed (%s)",
                 ai_job.id,
@@ -652,7 +674,7 @@ def _complete_ai_job(
             ):
                 return False
             # Capture fields before writes so auditing needs no queries after rollback.
-            audit_fields = _result_publication_audit_fields(
+            audit_fields = result_publication_audit_fields(
                 job, request_id, method="POST" if transcription_model else "GET"
             )
             content_type = (
@@ -669,38 +691,14 @@ def _complete_ai_job(
                 update_fields.append("transcription_model")
             job.save(update_fields=update_fields)
             transaction.on_commit(
-                lambda: _audit_result_publication(audit_fields, started_at_ns),
+                lambda: audit_result_publication(audit_fields, started_at_ns),
                 robust=True,
             )
     except Exception as exc:
         if audit_fields is not None:
-            _audit_result_publication(audit_fields, started_at_ns, type(exc).__name__)
+            audit_result_publication(audit_fields, started_at_ns, type(exc).__name__)
         raise
     return True
-
-
-def _result_publication_audit_fields(job, request_id, *, method="GET"):
-    """Snapshot the request, file target, and job identifiers for the audit event."""
-    return {
-        "request": audit.RequestContext(
-            request_id=request_id, method=method if request_id else None
-        ),
-        "target": file_target(job.file),
-        "ai_job_id": str(job.pk),
-        "summary_job_id": job.remote_job_id,
-        "job_type": job.type,
-    }
-
-
-def _audit_result_publication(fields, started_at_ns, error_type=None):
-    """Audit result processing with elapsed nanoseconds from the worker."""
-    audit.log(
-        f"file.ai_job.{fields['job_type']}.result.store",
-        outcome=audit.Outcome.FAILURE if error_type else audit.Outcome.SUCCESS,
-        error_type=error_type,
-        duration=perf_counter_ns() - started_at_ns,
-        **fields,
-    )
 
 
 def _handle_result_download_error(
@@ -711,17 +709,24 @@ def _handle_result_download_error(
     error: Exception,
 ) -> None:
     """Audit the attempt and fail the pending job when there will be no retry."""
-    _audit_result_publication(
-        _result_publication_audit_fields(job, request_id),
+    audit_result_publication(
+        result_publication_audit_fields(job, request_id),
         started_at_ns,
         error_type=error.error_type
         if isinstance(error, RedactedHTTPError)
         else type(error).__name__,
     )
-    if not isinstance(error, RetryableHTTPError) or (
+    terminal = not isinstance(error, RetryableHTTPError) or (
         task.request.retries >= task.retry_kwargs["max_retries"]
+    )
+    if (
+        terminal
+        and job.mark_failed()
+        and job.transcription_route == TranscriptionRoute.FALLBACK
     ):
-        job.mark_failed()
+        capture_transcript_generation_failure(
+            job, "transcription_result_processing_failed"
+        )
 
 
 @app.task(
@@ -786,23 +791,12 @@ def handle_transcript_received(remote_job_id, url: str | None):
     _after_transcript_stored(ai_transcript_job, transcript, content)
 
 
-def _after_transcript_stored(ai_transcript_job, transcript, content):
+def _after_transcript_stored(
+    ai_transcript_job: AiFileJob, transcript: WhisperXResponse, content: bytes
+) -> None:
     """Run the usual Dictaphone follow-ups for either transcription route."""
     file = ai_transcript_job.file
-    analytics.capture_event(
-        analytics.AnalyticsEvent.TRANSCRIPT_GENERATION_SUCCESS,
-        user=ai_transcript_job.file.creator,
-        properties={
-            "generation_time_seconds": (
-                timezone.now() - ai_transcript_job.created_at
-            ).total_seconds(),
-            "ai_file_job_id": ai_transcript_job.id,
-            "language": ai_transcript_job.language,
-            "file_id": ai_transcript_job.file.id,
-            "transcript_size": len(content),
-            "file_duration_seconds": ai_transcript_job.file.duration_seconds,
-        },
-    )
+    capture_transcript_generation_success(ai_transcript_job, len(content))
 
     profile = get_profile_for_email(file.creator.email)
     if profile.auto_create_in_docs:

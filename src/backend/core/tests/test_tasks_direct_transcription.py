@@ -21,7 +21,12 @@ from core.models import (
 )
 from core.tasks import transcription_service
 from core.tasks.direct_transcription import transcribe_direct
-from core.tasks.file import call_transcribe_service, create_transcription_job
+from core.tasks.file import (
+    _after_transcript_stored,
+    call_transcribe_service,
+    create_transcription_job,
+    handle_transcript_received,
+)
 from core.tasks.retry import DefinitiveHTTPError, RetryableHTTPError
 
 pytestmark = pytest.mark.django_db
@@ -64,7 +69,11 @@ def test_direct_transcription_commits_once(
             transcribe_direct, "apply_async", return_value=Mock(id="direct-task")
         ) as enqueue,
         patch("core.tasks.transcription_service.capture") as capture,
-        patch("core.tasks.direct_transcription._after_transcript_stored") as follow_up,
+        patch(
+            "core.tasks.direct_transcription._after_transcript_stored",
+            wraps=_after_transcript_stored,
+        ) as follow_up,
+        patch("core.analytics.capture_event") as capture_generation,
         capture_audit() as events,
         django_capture_on_commit_callbacks(execute=True),
     ):
@@ -106,11 +115,24 @@ def test_direct_transcription_commits_once(
     result = json.loads(follow_up.call_args.args[2])
     assert result["segments"][0]["words"] is None
     assert result["word_segments"] == []
+    capture_generation.assert_called_once()
+    assert capture_generation.call_args.args == (
+        AnalyticsEvent.TRANSCRIPT_GENERATION_SUCCESS,
+    )
+    assert capture_generation.call_args.kwargs["user"] == transcript_job.file.creator
+    properties = capture_generation.call_args.kwargs["properties"]
+    assert properties["ai_file_job_id"] == transcript_job.pk
+    assert properties["transcript_size"] == len(follow_up.call_args.args[2])
     assert {call.args[1] for call in capture.call_args_list} == {
         AnalyticsEvent.TRANSCRIPT_REQUEST,
         AnalyticsEvent.TRANSCRIPT_SUCCESS,
     }
     assert find_events(events, "experimental.file.ai_job.transcript.direct.enqueue")
+    [processed] = find_events(
+        events, "experimental.file.ai_job.transcript.direct.process"
+    )
+    assert processed["event"]["outcome"] == "success"
+    assert processed["lasuite"]["details"]["task_id"] == "direct-task"
     assert find_events(events, "file.ai_job.transcript.result.store")
 
 
@@ -142,6 +164,7 @@ def test_direct_transcription_falls_back(
     with (
         patch.object(transcribe_direct, "apply_async") as enqueue,
         patch("core.tasks.transcription_service.capture") as capture,
+        patch("core.analytics.capture_event") as capture_generation,
         capture_audit() as events,
     ):
         call_transcribe_service(transcript_job.pk)
@@ -174,6 +197,13 @@ def test_direct_transcription_falls_back(
     assert standard.call_count == 1
     assert capture.call_args.args[1] == AnalyticsEvent.TRANSCRIPT_FAILURE
     assert capture.call_args.kwargs["retries"] == attempts - 1
+    capture_generation.assert_not_called()
+    [processed] = find_events(
+        events, "experimental.file.ai_job.transcript.direct.process"
+    )
+    assert processed["event"]["outcome"] == "failure"
+    assert processed["lasuite"]["details"]["ai_job_id"] == str(transcript_job.pk)
+    assert processed["error"]["message"] == result.result.code
     assert find_events(events, "experimental.file.ai_job.transcript.direct.fallback")
     assert find_events(
         events, "experimental.file.ai_job.transcript.direct.fallback.enqueue"
@@ -181,6 +211,52 @@ def test_direct_transcription_falls_back(
     assert secret_body not in str(result.result)
     assert secret_body not in json.dumps(events)
     assert settings.TRANSCRIPTION_SERVICE_API_KEY not in json.dumps(events)
+
+
+@pytest.mark.parametrize("submission_fails", [True, False])
+@responses.activate
+def test_direct_fallback_reports_terminal_generation_failure(
+    settings, transcript_job, submission_fails, django_capture_on_commit_callbacks
+):
+    """A failed fallback emits the legacy failure event once for the job."""
+    settings.EXPERIMENTAL_DIRECT_TRANSCRIPTION = True
+    settings.EXTERNAL_SOURCE_ALLOWED_URL_PREFIXES = ["https://results.example"]
+    transcript_job.transcription_route = TranscriptionRoute.FALLBACK
+    transcript_job.save(update_fields=["transcription_route"])
+    responses.post(
+        settings.AI_SERVICE_URL + "async-jobs/transcribe/",
+        json={} if submission_fails else {"job_id": "fallback-job"},
+    )
+    url = "https://results.example/transcript.json"
+    responses.get(url, body="invalid transcript")
+
+    with (
+        patch("core.analytics.capture_event") as capture,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        if submission_fails:
+            with pytest.raises(KeyError, match="job_id"):
+                call_transcribe_service(transcript_job.pk)
+            call_transcribe_service(transcript_job.pk)
+        else:
+            call_transcribe_service(transcript_job.pk)
+            with pytest.raises(ValueError, match="transcript"):
+                handle_transcript_received("fallback-job", url)
+            handle_transcript_received("fallback-job", url)
+
+    transcript_job.refresh_from_db()
+    assert transcript_job.status == AiJobStatusChoices.FAILED
+    capture.assert_called_once()
+    assert capture.call_args.args == (AnalyticsEvent.TRANSCRIPT_GENERATION_FAILURE,)
+    assert capture.call_args.kwargs["user"] == transcript_job.file.creator
+    properties = capture.call_args.kwargs["properties"]
+    assert properties["ai_file_job_id"] == transcript_job.pk
+    assert properties["file_id"] == transcript_job.file_id
+    assert properties["error_code"] == (
+        "transcription_submission_failed"
+        if submission_fails
+        else "transcription_result_processing_failed"
+    )
 
 
 def test_fallback_dispatch_resumes_after_broker_error(transcript_job):

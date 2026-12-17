@@ -1,6 +1,8 @@
 """Audit fields for users and files, and context for outbound service calls."""
 
 from dataclasses import replace
+from time import perf_counter_ns
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -61,14 +63,48 @@ def log_service_call(action, file, url, service, *, request_id, **fields):
     )
 
 
-def audit_direct_transcription(job, action, *, outcome=audit.Outcome.SUCCESS, **fields):
-    """Audit the worker handoff or a routing decision for a transcript."""
+def audit_direct_transcription(
+    job: AiFileJob,
+    action: str,
+    *,
+    outcome: audit.Outcome = audit.Outcome.SUCCESS,
+    **fields: Any,
+) -> None:
+    """Audit admission, processing, or handoff for a direct transcript job."""
     audit.log(
         f"experimental.file.ai_job.transcript.direct.{action}",
         actor=job.file.creator,
         target=file_target(job.file),
         ai_job_id=str(job.pk),
         outcome=outcome,
+        **fields,
+    )
+
+
+def result_publication_audit_fields(
+    job: AiFileJob, request_id: str | None, *, method: str = "GET"
+) -> dict[str, Any]:
+    """Snapshot the request, file target, and job identifiers for the audit event."""
+    return {
+        "request": audit.RequestContext(
+            request_id=request_id, method=method if request_id else None
+        ),
+        "target": file_target(job.file),
+        "ai_job_id": str(job.pk),
+        "summary_job_id": job.remote_job_id,
+        "job_type": job.type,
+    }
+
+
+def audit_result_publication(
+    fields: dict[str, Any], started_at_ns: int, error_type: str | None = None
+) -> None:
+    """Audit result processing with elapsed nanoseconds from the worker."""
+    audit.log(
+        f"file.ai_job.{fields['job_type']}.result.store",
+        outcome=audit.Outcome.FAILURE if error_type else audit.Outcome.SUCCESS,
+        error_type=error_type,
+        duration=perf_counter_ns() - started_at_ns,
         **fields,
     )
 
