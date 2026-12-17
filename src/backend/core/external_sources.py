@@ -7,6 +7,7 @@ from django.conf import settings
 
 import requests
 
+from core.tasks.retry import request_error_status
 from core.utils import redact_url
 
 logger = logging.getLogger(__name__)
@@ -100,9 +101,10 @@ def fetch_external_source(session, url, *, request_id=None):
     except requests.RequestException as exc:
         if response is not None:
             response.close()
-        raise type(exc)(
-            f"External source request failed for {redact_url(url)!r}"
-        ) from None
+        error = type(exc)(f"External source request failed for {redact_url(url)!r}")
+        # Keep the numeric status without retaining the signed request or response.
+        error.http_status = request_error_status(exc)
+        raise error from None
     if response.status_code in range(300, 400):
         response.close()
         logger.warning(

@@ -1,12 +1,22 @@
 """Shared bounds for untrusted AI payloads, including stored legacy results."""
 
+from collections.abc import Callable
 from contextlib import closing
+from enum import Enum
+from typing import Literal, cast, overload
 
 from django.conf import settings
 
+from requests import RequestException, Response
+
 from core.storage import get_storage_bucket_name
+from core.tasks.retry import safe_request_error
 
 CHUNK_SIZE = 64 * 1024
+
+
+class _DownloadMode(Enum):
+    OPEN_RESPONSE = "open_response"
 
 
 class PayloadLimitExceeded(ValueError):
@@ -49,15 +59,57 @@ def read_stream(stream, limit):
     )
 
 
-def read_response(response, limit, *, check_status=False):
-    """Requests iter_content counts decompressed bytes, including gzip responses."""
-    with closing(response):
-        if check_status:
-            response.raise_for_status()
-        check_content_length(response.headers.get("Content-Length"), limit)
-        return bounded_chunks(
-            response.iter_content(chunk_size=min(CHUNK_SIZE, limit + 1)), limit
-        )
+@overload
+def read_response(
+    response: Response, limit: int, *, check_status: bool = False
+) -> bytes: ...
+
+
+@overload
+def read_response(
+    response: Callable[[], Response],
+    limit: int,
+    *,
+    check_status: bool = False,
+    download_url: str | None,
+) -> bytes: ...
+
+
+def read_response(
+    response: Response | Callable[[], Response],
+    limit: int,
+    *,
+    check_status: bool = False,
+    download_url: str | None | Literal[_DownloadMode.OPEN_RESPONSE] = (
+        _DownloadMode.OPEN_RESPONSE
+    ),
+) -> bytes:
+    """Read bounded, decompressed bytes and close the response.
+
+    With ``download_url``, pass a zero-argument fetch function so request failures
+    during both fetching and streaming are classified and redacted. An open
+    response preserves Requests errors for callers with their own retry policy.
+    Pass ``download_url=None`` to classify fetch errors without recording a URL.
+    """
+    try:
+        if download_url is _DownloadMode.OPEN_RESPONSE:
+            opened_response = cast(Response, response)
+        else:
+            opened_response = cast(Callable[[], Response], response)()
+        with closing(opened_response):
+            if check_status:
+                opened_response.raise_for_status()
+            check_content_length(opened_response.headers.get("Content-Length"), limit)
+            return bounded_chunks(
+                opened_response.iter_content(chunk_size=min(CHUNK_SIZE, limit + 1)),
+                limit,
+            )
+    except RequestException as exc:
+        if download_url is _DownloadMode.OPEN_RESPONSE:
+            raise
+        raise safe_request_error(
+            exc, "External result download failed", download_url
+        ) from None
 
 
 def read_stored_result(storage, key, job_type):

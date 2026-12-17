@@ -29,6 +29,7 @@ from core.tasks.file import (
     handle_transcript_received,
     store_summary,
 )
+from core.tasks.retry import DefinitiveHTTPError, RetryableHTTPError
 
 
 def response_for(content, headers=None):
@@ -82,6 +83,28 @@ def test_count_decompressed_bytes():
 def test_accept_at_byte_limit(content):
     """Bounds include valid UTF-8 results exactly at the ceiling."""
     assert read_response(response_for(content), len(content)) == content
+
+
+@pytest.mark.parametrize("during_fetch", [True, False])
+def test_download_failures_are_classified_and_redacted(during_fetch):
+    """Apply the download retry policy before and after the response opens."""
+    url = "https://example.com/result?signature=secret"
+    response = Mock(headers={}, status_code=403)
+    if during_fetch:
+        fetch = Mock(side_effect=requests.HTTPError(url, response=response))
+        expected_error = DefinitiveHTTPError
+    else:
+        response.iter_content.side_effect = requests.ConnectionError(url)
+        fetch = Mock(return_value=response)
+        expected_error = RetryableHTTPError
+
+    with pytest.raises(expected_error) as caught:
+        read_response(fetch, 64, download_url=url)
+
+    assert caught.value.upstream_url == "https://example.com/result?[redacted]"
+    assert caught.value.__suppress_context__
+    if not during_fetch:
+        response.close.assert_called_once_with()
 
 
 def test_limits_are_distinct(settings):

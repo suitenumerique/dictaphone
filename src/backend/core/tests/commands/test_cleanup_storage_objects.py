@@ -132,7 +132,7 @@ def test_late_result_cannot_revive_expired_job():
         created_at=timezone.now() - timedelta(hours=2)
     )
 
-    def download_result(*_args):
+    def download_result(*_args, **_kwargs):
         """Run maintenance after the result handler has loaded the pending job."""
         call_command("cleanup_storage_objects", pending_ai_hours=1, stdout=StringIO())
         return b'{"segments": [], "word_segments": []}'

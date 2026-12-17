@@ -15,6 +15,7 @@ from django.db.models import Max, Sum
 from django.utils import timezone
 
 import requests as requests_lib
+from celery import Task
 from kombu.exceptions import KombuError
 from lasuite.future.logging import audit
 from pydantic import ValidationError
@@ -54,6 +55,7 @@ from core.tasks.constants import (
 )
 from core.tasks.mail import send_transcription_ready_email
 from core.tasks.retry import (
+    RedactedHTTPError,
     RetryableHTTPError,
     build_retry_task_options,
     safe_request_error,
@@ -605,9 +607,30 @@ def _audit_result_publication(fields, started_at_ns, error_type=None):
     )
 
 
+def _handle_result_download_error(
+    task: Task,
+    job: AiFileJob,
+    request_id: str,
+    started_at_ns: int,
+    error: Exception,
+) -> None:
+    """Audit the attempt and fail the pending job when there will be no retry."""
+    _audit_result_publication(
+        _result_publication_audit_fields(job, request_id),
+        started_at_ns,
+        error_type=error.error_type
+        if isinstance(error, RedactedHTTPError)
+        else type(error).__name__,
+    )
+    if not isinstance(error, RetryableHTTPError) or (
+        task.request.retries >= task.retry_kwargs["max_retries"]
+    ):
+        job.mark_failed()
+
+
 @app.task(
     queue=BACKEND_QUEUE,
-    **build_retry_task_options(autoretry_for=(requests_lib.RequestException,)),
+    **build_retry_task_options(autoretry_for=(RetryableHTTPError,)),
 )
 def handle_transcript_received(remote_job_id, url: str | None):
     """
@@ -636,23 +659,18 @@ def handle_transcript_received(remote_job_id, url: str | None):
             content = json.dumps({"segments": [], "word_segments": []}).encode("utf-8")
         else:
             content = read_response(
-                fetch_external_source(session, url, request_id=request_id),
+                lambda: fetch_external_source(session, url, request_id=request_id),
                 result_limit("transcript"),
+                download_url=url,
             )
         transcript = _parse_transcript(content)
-    except (ValueError, TypeError) as exc:
-        _audit_result_publication(
-            _result_publication_audit_fields(ai_transcript_job, request_id),
+    except (ValueError, TypeError, RedactedHTTPError) as exc:
+        _handle_result_download_error(
+            handle_transcript_received,
+            ai_transcript_job,
+            request_id,
             processing_started_at,
-            error_type=type(exc).__name__,
-        )
-        ai_transcript_job.mark_failed()
-        raise
-    except requests_lib.RequestException as exc:
-        _audit_result_publication(
-            _result_publication_audit_fields(ai_transcript_job, request_id),
-            processing_started_at,
-            error_type=type(exc).__name__,
+            exc,
         )
         raise
 
@@ -714,7 +732,7 @@ def _after_transcript_stored(ai_transcript_job, transcript, content):
 
 @app.task(
     queue=BACKEND_QUEUE,
-    **build_retry_task_options(autoretry_for=(requests_lib.RequestException,)),
+    **build_retry_task_options(autoretry_for=(RetryableHTTPError,)),
 )
 def store_summary(remote_job_id, url):
     """
@@ -736,26 +754,17 @@ def store_summary(remote_job_id, url):
     processing_started_at = perf_counter_ns()
     try:
         content = read_response(
-            fetch_external_source(session, url, request_id=request_id),
+            lambda: fetch_external_source(session, url, request_id=request_id),
             result_limit("summary"),
+            download_url=url,
         )
         try:
             content.decode("utf-8")
         except UnicodeDecodeError:
             raise ValueError("Invalid summary data") from None
-    except ValueError as exc:
-        _audit_result_publication(
-            _result_publication_audit_fields(ai_summary_job, request_id),
-            processing_started_at,
-            error_type=type(exc).__name__,
-        )
-        ai_summary_job.mark_failed()
-        raise
-    except requests_lib.RequestException as exc:
-        _audit_result_publication(
-            _result_publication_audit_fields(ai_summary_job, request_id),
-            processing_started_at,
-            error_type=type(exc).__name__,
+    except (ValueError, RedactedHTTPError) as exc:
+        _handle_result_download_error(
+            store_summary, ai_summary_job, request_id, processing_started_at, exc
         )
         raise
 

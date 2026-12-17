@@ -927,7 +927,7 @@ def test_network_tasks_share_retry_configuration(task, settings):
     """Network tasks should all use the shared retry settings."""
     expected = (
         RetryableHTTPError
-        if task in (call_transcribe_service,)
+        if task in (call_transcribe_service, handle_transcript_received, store_summary)
         else requests.RequestException
     )
     assert task.autoretry_for == (expected,)
