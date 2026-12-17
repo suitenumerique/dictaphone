@@ -127,6 +127,12 @@ def test_direct_transcription_commits_once(
         AnalyticsEvent.TRANSCRIPT_REQUEST,
         AnalyticsEvent.TRANSCRIPT_SUCCESS,
     }
+    capture.assert_any_call(
+        transcript_job,
+        AnalyticsEvent.TRANSCRIPT_REQUEST,
+        "direct-task",
+        audio_length=transcript_job.file.duration_seconds,
+    )
     assert find_events(events, "experimental.file.ai_job.transcript.direct.enqueue")
     [processed] = find_events(
         events, "experimental.file.ai_job.transcript.direct.process"
@@ -291,13 +297,16 @@ def test_fallback_dispatch_resumes_after_broker_error(transcript_job):
 def test_direct_transcription_recovers_without_dispatching_fallback(
     settings, transcript_job
 ):
-    """Celery retries a transient service failure and keeps the direct route."""
+    """A successful retry stays on the direct route and reports its retry count."""
     transcript_job.transcription_route = TranscriptionRoute.DIRECT
     transcript_job.save(update_fields=["transcription_route"])
     url = settings.TRANSCRIPTION_SERVICE_BASE_URL + "/audio/transcriptions"
     unavailable = responses.post(url, status=503)
     successful = responses.post(url, json={"segments": [{"text": "Test"}]})
-    with patch.object(call_transcribe_service, "delay") as fallback:
+    with (
+        patch.object(call_transcribe_service, "delay") as fallback,
+        patch("core.analytics.capture_event") as capture,
+    ):
         result = transcribe_direct.apply(
             args=[str(transcript_job.pk), time()], throw=False
         )
@@ -308,6 +317,12 @@ def test_direct_transcription_recovers_without_dispatching_fallback(
     assert transcript_job.transcription_route == TranscriptionRoute.DIRECT
     assert transcript_job.status == AiJobStatusChoices.SUCCESS
     fallback.assert_not_called()
+    [success] = [
+        call
+        for call in capture.call_args_list
+        if call.args == (AnalyticsEvent.TRANSCRIPT_SUCCESS,)
+    ]
+    assert success.kwargs["properties"]["retries"] == 1
 
 
 def test_direct_transcription_requeues_when_retry_publish_fails():

@@ -298,7 +298,7 @@ def _transcription_route(job):
 
 
 @transaction.atomic
-def _queue_direct_transcription(job):
+def _queue_direct_transcription(job: AiFileJob) -> None:
     """Publish under the routing lock so the worker reads the committed route."""
     # Roll back the route on broker errors while retaining the quota reservation.
     job.transcription_route = TranscriptionRoute.DIRECT
@@ -319,7 +319,10 @@ def _queue_direct_transcription(job):
     def report_enqueue():
         audit_direct_transcription(job, "enqueue", task_id=task.id)
         transcription_service.capture(
-            job, analytics.AnalyticsEvent.TRANSCRIPT_REQUEST, task.id
+            job,
+            analytics.AnalyticsEvent.TRANSCRIPT_REQUEST,
+            task.id,
+            audio_length=job.file.duration_seconds,
         )
 
     transaction.on_commit(report_enqueue, robust=True)
