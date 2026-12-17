@@ -8,6 +8,7 @@ from typing import IO
 from unittest.mock import patch
 
 import pytest
+import requests
 from requests_toolbelt import MultipartDecoder
 
 from core.models import AiFileJob, AudioJob, File, ObjectStorageObject
@@ -29,6 +30,30 @@ def mock_endpoint() -> Iterator[str]:
         finally:
             server.shutdown()
             thread.join()
+
+
+@pytest.mark.parametrize(
+    ("prompt", "logged_prompt"),
+    [
+        (None, "None"),
+        ("Use the glossary.\nKeep acronyms.", r"Use the glossary.\x0aKeep acronyms."),
+    ],
+)
+def test_mock_logs_transcription_prompt(
+    capsys, prompt: str | None, logged_prompt: str
+) -> None:
+    """Log the received prompt on one line, including when it was omitted."""
+    data = {"transcription_prompt": prompt} if prompt is not None else {}
+    with mock_endpoint() as url:
+        response = requests.post(
+            f"{url}/audio/transcriptions",
+            data=data,
+            files={"file": ("audio.ogg", b"audio", "audio/ogg")},
+            timeout=5,
+        )
+
+    assert response.status_code == 200
+    assert f"transcription_prompt={logged_prompt}\n" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("language", ["fr", ""])

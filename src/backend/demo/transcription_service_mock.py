@@ -81,6 +81,7 @@ class TranscriptionServiceMockHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.BAD_REQUEST)
             return
 
+        self.log_message("transcription_prompt=%s", fields.get("transcription_prompt"))
         response = (
             _transcript(min(speaker_count, MAX_SEGMENTS), duration)
             if duration > 0
