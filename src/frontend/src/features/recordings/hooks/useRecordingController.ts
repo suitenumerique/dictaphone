@@ -289,13 +289,10 @@ export function useRecordingController(autoStart = false) {
       useLocalRecordingsStore.getState().upsertRecording({
         id: recordingId,
         ownerId,
-        storage: 'opfs',
         createdAt,
         updatedAt: createdAt,
         filename,
-        mimeType: OGG_MIME_TYPE,
         status: 'recording',
-        chunkCount: 0,
         totalBytes: 0,
         durationMs: 0,
         uploadProgress: 0,
@@ -457,13 +454,11 @@ export function useRecordingController(autoStart = false) {
     setRecordingAwaitingParticipantCount(null)
     if (!recording || recording.ownerId !== store.activeOwnerId) return
 
-    const saved =
-      recording.storage !== 'opfs' ||
-      saveRecordingMetadata(recording.id, {
-        ...recording,
-        language,
-        participantCount,
-      })
+    const saved = saveRecordingMetadata(recording.id, {
+      ...recording,
+      language,
+      participantCount,
+    })
     store.updateRecording(recording.id, {
       language,
       participantCount,

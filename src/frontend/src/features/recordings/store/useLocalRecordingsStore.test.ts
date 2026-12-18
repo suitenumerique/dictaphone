@@ -26,52 +26,6 @@ import {
 import { inspectRecording } from '../recorder/recoverOgg'
 import type { StoredRecording } from '../recorder/types'
 
-const mocks = vi.hoisted(() => {
-  const values = new Map<string, string>()
-  const sharedCheckpoints = new Map<string, string | undefined>()
-  const storage = {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      values.set(key, value)
-    },
-    removeItem: (key: string) => {
-      values.delete(key)
-    },
-  }
-  return {
-    storage,
-    sharedCheckpoints,
-    hasRecording: vi.fn().mockResolvedValue(true),
-    upload: vi.fn().mockResolvedValue(undefined),
-    clear: vi.fn().mockResolvedValue(undefined),
-    list: vi.fn().mockResolvedValue([]),
-    readChunks: vi.fn(),
-  }
-})
-vi.mock('zustand/middleware', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('zustand/middleware')>()
-  return {
-    ...actual,
-    persist: ((...args: Parameters<typeof actual.persist>) =>
-      actual.persist(args[0], {
-        ...args[1],
-        storage: actual.createJSONStorage<unknown>(() => mocks.storage),
-      })) as typeof actual.persist,
-  }
-})
-vi.mock('@/features/recordings/recorder', () => ({
-  IndexedDbChunkStore: class {
-    openDatabase = () => Promise.resolve({})
-    clearRecording = mocks.clear
-    listRecordings = mocks.list
-    hasRecording = mocks.hasRecording
-    readRecordingChunks = mocks.readChunks
-  },
-  UploadStreamManager: class {
-    uploadRecording = mocks.upload
-    isUploading = () => false
-  },
-}))
 vi.mock('@/features/files/api/createFile', () => ({
   createPendingAudioFile: vi.fn(),
   markUploadEnded: vi.fn(),
@@ -92,15 +46,8 @@ vi.mock('../recorder/opfs', async (importOriginal) => ({
 }))
 vi.mock('../recorder/opfsMetadata', () => ({
   deleteRecordingMetadata: vi.fn(),
-  deleteSharedUploadCheckpoints: vi.fn(),
   readRecordingMetadata: vi.fn(() => ({})),
-  readSharedUploadCheckpoint: vi.fn((id, accountId) =>
-    mocks.sharedCheckpoints.get(`${id}:${accountId}`)
-  ),
   saveRecordingMetadata: vi.fn(() => true),
-  saveSharedUploadCheckpoint: vi.fn((id, accountId, fileId) =>
-    mocks.sharedCheckpoints.set(`${id}:${accountId}`, fileId)
-  ),
 }))
 vi.mock('../recorder/recoverOgg', () => ({
   forgetInspectedRecording: vi.fn(),
@@ -115,15 +62,13 @@ const {
   useLocalRecordingsStore,
 } = await import('./useLocalRecordingsStore')
 
-const recording: StoredRecording = {
-  id: 'local',
+const opfsRecording: StoredRecording = {
+  id: 'opfs-recording',
   ownerId: 'account-a',
   createdAt: 1,
   updatedAt: 1,
-  filename: 'recording.webm',
-  mimeType: 'audio/webm',
+  filename: 'recording.ogg',
   status: 'upload_failed',
-  chunkCount: 1,
   totalBytes: 10,
   durationMs: 10_000,
   uploadProgress: 0,
@@ -134,9 +79,14 @@ const recording: StoredRecording = {
 
 beforeEach(() => {
   clearRateLimits()
-  mocks.sharedCheckpoints.clear()
   useLocalRecordingsStore.setState({ recordingsById: {} })
-  vi.clearAllMocks()
+  vi.resetAllMocks()
+  vi.mocked(withRecordingLock).mockImplementation(async (_id, operation) =>
+    operation()
+  )
+  vi.mocked(listRecordingIds).mockImplementation(async function* () {})
+  vi.mocked(readRecordingMetadata).mockReturnValue({})
+  vi.mocked(saveRecordingMetadata).mockReturnValue(true)
   useLocalRecordingsStore.getState().setActiveOwner('account-a')
   vi.mocked(fetchApi).mockResolvedValue({ id: 'account-a' })
   vi.mocked(getFile).mockResolvedValue(null)
@@ -158,109 +108,36 @@ const throttle = async () => {
   throw new ApiError(429, {}, Date.now() + 60_000)
 }
 
-describe('local recording recovery', () => {
-  it('shares a pending legacy scan and discovers newly saved chunks later', async () => {
-    const scan = Promise.withResolvers<[]>()
-    mocks.list.mockReturnValueOnce(scan.promise)
-    const first = discoverLocalRecordings()
-    useLocalRecordingsStore.getState().setActiveOwner('account-b')
-    const second = discoverLocalRecordings()
-    expect(mocks.list).toHaveBeenCalledOnce()
-    scan.resolve([])
-    await Promise.all([first, second])
+const recoveredAudio = {
+  file: new File(['audio'], 'recording.ogg', { type: 'audio/ogg' }),
+  durationMs: 2000,
+}
 
-    mocks.list.mockResolvedValueOnce([
-      { recordingId: 'new-draft', timestamp: 123, mimeType: 'audio/webm' },
-    ])
-    await discoverLocalRecordings()
-    expect(mocks.list).toHaveBeenCalledTimes(2)
-    expect(getStatus('new-draft')).toBe('exited')
-  })
-
-  it.each([false, true])(
-    'downloads legacy chunks in order (Web Locks: %s)',
-    async (hasLocks) => {
-      vi.stubGlobal(
-        'navigator',
-        hasLocks ? { locks: { request: vi.fn() } } : {}
-      )
-      const store = useLocalRecordingsStore.getState()
-      store.upsertRecording({ ...recording, ownerId: undefined })
-      mocks.readChunks.mockResolvedValueOnce([
-        new Blob(['first']),
-        new Blob(['second']),
-      ])
-
-      const file = await createLocalRecordingFile(recording.id)
-      expect(await file.text()).toBe('firstsecond')
-      expect(file.type).toBe(recording.mimeType)
-      expect(mocks.readChunks).toHaveBeenCalledWith(recording.id)
-      expect(withRecordingLock).toHaveBeenCalledTimes(hasLocks ? 1 : 0)
-    }
-  )
-
-  it('discovers IndexedDB audio with missing or stale queue metadata', async () => {
-    useLocalRecordingsStore.getState().upsertRecording({
-      ...recording,
-      id: 'stale',
-      chunkCount: 0,
-      createdAt: 123,
-      filename: '',
-    })
-    const store = useLocalRecordingsStore.getState()
-    store.upsertRecording({ ...recording, id: 'empty', chunkCount: 0 })
-    store.upsertRecording({ ...recording, id: 'missing-chunks' })
-    store.upsertRecording({
-      ...recording,
-      id: 'checkpoint',
-      chunkCount: 0,
-      finalizationFileId: 'server-file',
-    })
-    mocks.list.mockResolvedValueOnce([
-      { recordingId: 'stale', timestamp: 456, mimeType: 'audio/ogg' },
-      { recordingId: 'orphan', timestamp: 789, mimeType: 'audio/webm' },
-    ])
-    await discoverLocalRecordings()
-    await vi.waitFor(() => {
-      expect(store.getRecordingById('empty')).toBeNull()
-      expect(store.getRecordingById('missing-chunks')).toBeNull()
-      expect(store.getRecordingById('checkpoint')?.finalizationFileId).toBe(
-        'server-file'
-      )
-      expect(store.getRecordingById('stale')).toMatchObject({
-        createdAt: 123,
-        filename: 'Recording-stale.ogg',
-        status: 'exited',
-        chunkCount: 1,
-      })
-      expect(store.getRecordingById('orphan')).toMatchObject({
-        createdAt: 789,
-        filename: 'Recording-orphan.webm',
-        status: 'exited',
-        chunkCount: 1,
-      })
-    })
-  })
-
+describe('OPFS lifecycle and upload handoff', () => {
   it('pauses the remaining local queue on file creation throttling and resumes it manually', async () => {
+    vi.mocked(openRecording).mockResolvedValue(recoveredAudio.file)
+    vi.mocked(inspectRecording).mockResolvedValue({
+      audio: recoveredAudio,
+      empty: false,
+    })
     vi.mocked(createPendingAudioFile).mockImplementationOnce(throttle)
     vi.mocked(markUploadEnded).mockResolvedValue(
       {} as Awaited<ReturnType<typeof markUploadEnded>>
     )
-    useLocalRecordingsStore.getState().upsertRecording({ ...recording })
-    await useLocalRecordingsStore.getState().requestUpload('local')
+    useLocalRecordingsStore.getState().upsertRecording({ ...opfsRecording })
+    await useLocalRecordingsStore.getState().requestUpload(opfsRecording.id)
     useLocalRecordingsStore
       .getState()
-      .upsertRecording({ ...recording, id: 'second', status: 'stopped' })
+      .upsertRecording({ ...opfsRecording, id: 'second', status: 'stopped' })
     await vi.waitFor(() =>
       expect(createPendingAudioFile).toHaveBeenCalledTimes(1)
     )
-    await vi.waitFor(() => expect(getStatus('local')).toBe('stopped'))
-    expect(mocks.upload).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(getStatus(opfsRecording.id)).toBe('stopped'))
+    expect(uploadFile).not.toHaveBeenCalled()
     expect(getStatus('second')).toBe('stopped')
     // An expired cooldown still waits for the user to resume uploads.
     recordRateLimit('upload', 0)
-    await useLocalRecordingsStore.getState().requestUpload('local')
+    await useLocalRecordingsStore.getState().requestUpload(opfsRecording.id)
     expect(createPendingAudioFile).toHaveBeenCalledTimes(1)
     clearRateLimit('upload')
     resumeLocalUploads()
@@ -273,134 +150,45 @@ describe('local recording recovery', () => {
     expect(markUploadEnded).toHaveBeenCalledTimes(2)
   })
 
-  it('retains audio and the finalization checkpoint through reload, then resumes only finalization', async () => {
+  it('recovers the upload checkpoint after reload and resumes only finalization', async () => {
+    vi.stubGlobal('navigator', {
+      storage: { getDirectory: vi.fn() },
+      locks: { request: vi.fn() },
+    })
+    vi.mocked(openRecording).mockResolvedValue(recoveredAudio.file)
+    vi.mocked(inspectRecording).mockResolvedValue({
+      audio: recoveredAudio,
+      empty: false,
+    })
     vi.mocked(markUploadEnded)
       .mockImplementationOnce(throttle)
       .mockResolvedValue({} as Awaited<ReturnType<typeof markUploadEnded>>)
-    useLocalRecordingsStore.getState().upsertRecording({ ...recording })
-    await useLocalRecordingsStore.getState().requestUpload('local')
-    await vi.waitFor(() => expect(markUploadEnded).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() => expect(getStatus('local')).toBe('stopped'))
-    expect(mocks.clear).not.toHaveBeenCalled()
-    expect(
-      useLocalRecordingsStore.getState().getRecordingById('local')
-        ?.finalizationFileId
-    ).toBe('server')
-    await useLocalRecordingsStore.persist.rehydrate()
-    expect(getStatus('local')).toBe('exited')
+
+    const store = useLocalRecordingsStore.getState()
+    store.upsertRecording({ ...opfsRecording, status: 'stopped' })
+    await vi.waitFor(() => {
+      expect(markUploadEnded).toHaveBeenCalledOnce()
+      expect(getStatus(opfsRecording.id)).toBe('stopped')
+    })
+    expect(deleteRecordingFile).not.toHaveBeenCalled()
+    const saved = vi.mocked(saveRecordingMetadata).mock.lastCall?.[1]
+    expect(saved?.finalizationFileId).toBe('server')
+
+    useLocalRecordingsStore.setState({ recordingsById: {} })
+    vi.mocked(readRecordingMetadata).mockReturnValue(saved ?? {})
+    vi.mocked(listRecordingIds).mockImplementationOnce(async function* () {
+      yield opfsRecording.id
+    })
+    await discoverLocalRecordings()
+    expect(getStatus(opfsRecording.id)).toBe('exited')
     clearRateLimit('upload')
-    await useLocalRecordingsStore.getState().requestUpload('local')
-    await vi.waitFor(() =>
-      expect(
-        useLocalRecordingsStore.getState().getRecordingById('local')
-      ).toBeNull()
-    )
-    expect(createPendingAudioFile).toHaveBeenCalledTimes(1)
-    expect(mocks.upload).toHaveBeenCalledTimes(1)
+    await store.requestUpload(opfsRecording.id)
+    await vi.waitFor(() => expect(getStatus(opfsRecording.id)).toBeUndefined())
+    expect(createPendingAudioFile).toHaveBeenCalledOnce()
+    expect(uploadFile).toHaveBeenCalledOnce()
     expect(markUploadEnded).toHaveBeenCalledTimes(2)
   })
-  it('recovers old stored metadata without the new optional fields', async () => {
-    const { language: _language, ...legacyRecording } = recording
-    mocks.storage.setItem(
-      'local-recordings-metadata-v1',
-      JSON.stringify({ state: { recordingsById: { local: legacyRecording } } })
-    )
-    await useLocalRecordingsStore.persist.rehydrate()
-    expect(
-      useLocalRecordingsStore.getState().getRecordingById('local')
-    ).toMatchObject({ status: 'upload_failed', language: 'fr' })
-  })
 
-  it.each(
-    (['recording', 'paused', 'uploading', 'stopped'] as const).flatMap(
-      (status) => [
-        { status, finalizationFileId: undefined },
-        { status, finalizationFileId: 'server' },
-      ]
-    )
-  )(
-    'recovers $status with checkpoint $finalizationFileId on initial hydration and allows retry',
-    async ({ status, finalizationFileId }) => {
-      mocks.storage.setItem(
-        'local-recordings-metadata-v1',
-        JSON.stringify({
-          state: {
-            recordingsById: {
-              local: {
-                ...recording,
-                status,
-                finalizationFileId,
-                uploadProgress: 43,
-                uploadError: 'previous upload error',
-              },
-              empty: { ...recording, id: 'empty', status, chunkCount: 0 },
-            },
-          },
-        })
-      )
-
-      // Import a fresh store: rehydrate() alone misses initialization-order bugs.
-      vi.resetModules()
-      const { useLocalRecordingsStore: store } =
-        await import('./useLocalRecordingsStore')
-      const api = await import('@/features/files/api/createFile')
-      vi.mocked(api.createPendingAudioFile).mockResolvedValue({
-        id: 'server',
-        creator: { id: 'account-a' },
-        policy: '/storage',
-        acl: null,
-      } as Awaited<ReturnType<typeof createPendingAudioFile>>)
-      vi.mocked(api.markUploadEnded).mockResolvedValue(
-        {} as Awaited<ReturnType<typeof markUploadEnded>>
-      )
-
-      store.getState().setActiveOwner('account-a')
-      expect(store.persist.hasHydrated()).toBe(true)
-      expect(store.getState().getAllRecordings()).toHaveLength(1)
-      expect(store.getState().getRecordingById('local')).toMatchObject({
-        status: 'exited',
-        uploadProgress: finalizationFileId ? 100 : 0,
-        uploadError: null,
-        chunkCount: 1,
-        totalBytes: 10,
-      })
-      expect(
-        store.getState().getRecordingById('local')?.finalizationFileId
-      ).toBe(finalizationFileId)
-      expect(api.createPendingAudioFile).not.toHaveBeenCalled()
-      expect(mocks.clear).not.toHaveBeenCalled()
-
-      await store.getState().requestUpload('local')
-      await vi.waitFor(() =>
-        expect(store.getState().getAllRecordings()).toEqual([])
-      )
-      expect(api.createPendingAudioFile).toHaveBeenCalledTimes(
-        finalizationFileId ? 0 : 1
-      )
-      expect(mocks.upload).toHaveBeenCalledTimes(finalizationFileId ? 0 : 1)
-      expect(api.markUploadEnded).toHaveBeenCalledWith(
-        'server',
-        expect.any(AbortSignal)
-      )
-    }
-  )
-})
-
-const opfsRecording: StoredRecording = {
-  ...recording,
-  id: 'opfs-recording',
-  ownerId: 'account-a',
-  storage: 'opfs',
-  filename: 'recording.ogg',
-  mimeType: 'audio/ogg',
-  chunkCount: 0,
-}
-const recoveredAudio = {
-  file: new File(['audio'], 'recording.ogg', { type: 'audio/ogg' }),
-  durationMs: 2000,
-}
-
-describe('OPFS lifecycle and upload handoff', () => {
   it('ignores a rejected checkpoint when clearing it on disk fails', async () => {
     vi.mocked(readRecordingMetadata)
       .mockReturnValueOnce({ finalizationFileId: 'expired' })
@@ -603,89 +391,6 @@ describe('OPFS lifecycle and upload handoff', () => {
 })
 
 describe('recording upload ownership and finalization', () => {
-  it('shows shared audio to either account and limits a checkpoint without audio to its owner', async () => {
-    const store = useLocalRecordingsStore.getState()
-    store.upsertRecording({
-      ...recording,
-      id: 'legacy-checkpoint',
-      ownerId: undefined,
-      chunkCount: 0,
-      finalizationFileId: 'legacy-server-file',
-    })
-    store.upsertRecording({
-      ...recording,
-      id: 'legacy-unowned',
-      ownerId: undefined,
-    })
-    mocks.list.mockResolvedValueOnce([
-      { recordingId: 'legacy-unowned', timestamp: 1, mimeType: 'audio/webm' },
-    ])
-    vi.mocked(getFile).mockResolvedValueOnce({
-      id: 'legacy-server-file',
-      creator: { id: 'account-a' },
-      upload_state: 'pending',
-    } as Awaited<ReturnType<typeof getFile>>)
-
-    await discoverLocalRecordings()
-    expect(store.getAllRecordings().map(({ id }) => id)).toEqual([
-      'legacy-checkpoint',
-      'legacy-unowned',
-    ])
-    store.setActiveOwner('account-b')
-    expect(store.getAllRecordings().map(({ id }) => id)).toEqual([
-      'legacy-unowned',
-    ])
-    store.setActiveOwner(null)
-    expect(store.getAllRecordings()).toEqual([])
-  })
-
-  it('does not carry a queued shared upload or checkpoint to another account', async () => {
-    const store = useLocalRecordingsStore.getState()
-    store.upsertRecording({
-      ...recording,
-      ownerId: undefined,
-      finalizationFileId: 'old-server-a',
-    })
-    vi.mocked(markUploadEnded).mockImplementationOnce(throttle)
-    await store.requestUpload(recording.id)
-    await vi.waitFor(() => {
-      expect(markUploadEnded).toHaveBeenCalledOnce()
-      expect(getStatus(recording.id)).toBe('stopped')
-    })
-    expect(mocks.sharedCheckpoints.get('local:account-a')).toBe('server')
-
-    store.setActiveOwner('account-b')
-    vi.mocked(fetchApi).mockResolvedValue({ id: 'account-b' })
-    vi.mocked(getFile).mockResolvedValue({
-      creator: { id: 'account-a' },
-    } as Awaited<ReturnType<typeof getFile>>)
-    vi.mocked(createPendingAudioFile).mockResolvedValue({
-      id: 'server-b',
-      creator: { id: 'account-b' },
-      policy: '/storage-b',
-      acl: null,
-    } as Awaited<ReturnType<typeof createPendingAudioFile>>)
-    vi.mocked(markUploadEnded).mockResolvedValue(
-      {} as Awaited<ReturnType<typeof markUploadEnded>>
-    )
-    clearRateLimit('upload')
-    resumeLocalUploads()
-    expect(getStatus(recording.id)).toBe('exited')
-    expect(createPendingAudioFile).toHaveBeenCalledTimes(1)
-
-    await store.requestUpload(recording.id)
-    await vi.waitFor(() =>
-      expect(store.getRecordingById(recording.id)).toBeNull()
-    )
-    expect(mocks.upload).toHaveBeenLastCalledWith(
-      expect.objectContaining({ url: '/storage-b' })
-    )
-    expect(vi.mocked(markUploadEnded).mock.calls.map(([id]) => id)).toEqual([
-      'server',
-      'server-b',
-    ])
-  })
-
   it('aborts a transfer after the owner changes and leaves the audio available for retry', async () => {
     const started = Promise.withResolvers<AbortSignal>()
     vi.mocked(uploadFile).mockImplementationOnce(

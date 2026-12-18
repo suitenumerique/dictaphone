@@ -39,13 +39,8 @@ Use a disposable browser profile against a test deployment over HTTPS or localho
 4. Repeat while the tab is backgrounded, while the device is locked, under CPU contention, and after disconnecting the active microphone. Check the decoded marker sequence for gaps and verify that a sustained capture failure leaves an interruption message and any recoverable audio.
 5. On a disposable profile with limited disk or origin quota, verify startup rejection, the warning and clean stop as storage fills, and recovery after an actual quota error. Confirm previous recordings remain available.
 6. Keep the recordings list open in a second tab while the first records. Check that the active file is hidden, then that it appears after a crash. Retry or discard from one tab and confirm the other cannot simultaneously act on the same file.
-7. Leave an ownerless IndexedDB draft and upgrade using the same profile. Sign in as a different account and verify that the draft appears and can be uploaded manually to that account. If the draft has a checkpoint from another account, verify that retry starts a new upload.
-8. Stop a recording or leave it interrupted while signed in as account A, then sign in as account B in another tab. Verify B cannot list, download, discard, or upload A's draft. Sign back in as A and verify the draft can still be recovered.
-9. Verify that a recording uploads with the ACL header omitted when the API returns `acl: null`. Pause network progress for over one minute and check that the upload fails locally, releases the lock, and remains available to retry. Repeat with a lost finalization response after the server reaches `ready`. The app should recognize the completed upload without a second PUT.
-
-### Upgrading from unowned browser storage
-
-Any signed-in account using the same browser profile can manually upload ownerless IndexedDB drafts. The upload goes to the account that starts it, and only that account can resume its upload checkpoint. OPFS drafts are available only to the account that recorded them.
+7. Stop a recording or leave it interrupted while signed in as account A, then sign in as account B in another tab. Verify B cannot list, download, discard, or upload A's draft. Sign back in as A and verify the draft can still be recovered.
+8. Verify that a recording uploads with the ACL header omitted when the API returns `acl: null`. Pause network progress for over one minute and check that the upload fails locally, releases the lock, and remains available to retry. Repeat with a lost finalization response after the server reaches `ready`. The app should recognize the completed upload without a second PUT.
 
 For each playable Ogg download from the OPFS recorder, verify the duration and mono Opus stream and run a full decode. Compare the decoded markers with the input signal to distinguish gaps from tail loss.
 
@@ -54,4 +49,4 @@ ffprobe -v error -show_entries stream=codec_name,channels,sample_rate:format=dur
 ffmpeg -v error -xerror -i recording.ogg -f null -
 ```
 
-For **Download original file**, compare the exported bytes with the original stored file. For ownerless IndexedDB drafts, verify that the download preserves the format of the original chunks.
+For **Download original file**, compare the exported bytes with the original stored file.
