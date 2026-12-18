@@ -5,7 +5,6 @@ FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend-deps
 WORKDIR /home/frontend/
 
 COPY ./src/frontend/package.json ./package.json
-COPY ./src/frontend/.npmrc ./.npmrc
 COPY ./src/frontend/package-lock.json ./package-lock.json
 
 RUN npm ci
