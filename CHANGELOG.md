@@ -10,6 +10,29 @@ See [changelog.d/](changelog.d/) for unreleased changes.
 
 <!-- towncrier release notes start -->
 
+## [0.20.1] - 2026-12-18
+
+### Changed
+
+- ⬆️(frontend) upgrade La Suite UI components to 2.1.0
+- 🔥(frontend) remove legacy browser recording storage
+- 🔧(frontend) restore npm peer dependency checks locally and in Docker
+
+### Fixed
+
+- 🐛(frontend) fit the language button highlight to its label
+- 🐛(frontend) keep the recording header steady while scrolling
+
+### Upgrade notes
+
+- ⚠️(frontend) export legacy browser drafts before upgrading
+
+  Users need to opload or download any local IndexedDB recording drafts
+  from the recordings list using the previous release. After upgrading,
+  the web app can only recover local drafts stored in OPFS.
+  It has been a couple of weeks since the release that introduced
+  this change, so it should be fine.
+
 ## [0.20.0] - 2026-12-17
 
 The big news: this release introduces a new experimental direct
