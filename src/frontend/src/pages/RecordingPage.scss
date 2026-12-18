@@ -4,6 +4,12 @@
 $tablet: map.get($themes, 'default', 'globals', 'breakpoints', 'lg');
 $mobile: map.get($themes, 'default', 'globals', 'breakpoints', 'xs');
 
+// Put the layout's top spacing inside the sticky header so it never scrolls away.
+.dictaphone__connected_layout_container
+  .dictaphone__connected_layout_content:has(> .recording-page) {
+  padding-top: 0;
+}
+
 .recording-page {
   display: flex;
   flex-direction: column;
@@ -31,6 +37,7 @@ $mobile: map.get($themes, 'default', 'globals', 'breakpoints', 'xs');
     display: flex;
     flex-direction: column;
     gap: 16px;
+    padding-top: 1rem;
     padding-bottom: var(--c--globals--spacings--xxs);
   }
 
