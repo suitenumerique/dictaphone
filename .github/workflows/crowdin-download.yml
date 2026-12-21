@@ -10,7 +10,7 @@ jobs:
     permissions:
       contents: write # push the translations branch
       pull-requests: write # open the pull request
-    uses: suitenumerique/ci/.github/workflows/_crowdin-download.yml@ca6401ac83e981e5b0a94f06f68baaa6e6d0a436 # v0.0.1
+    uses: suitenumerique/ci/.github/workflows/_crowdin-download.yml@79b104fde52a766e4538789e987f5374e2ca7ef8 # v0.0.2
     with:
       crowdin_config: crowdin/config.yml
       # Sources in crowdin/config.yml are relative to the repository root
