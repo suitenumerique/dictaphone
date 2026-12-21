@@ -53,7 +53,7 @@ def test_upload_limit_matches_creation_rules(settings, restrictions_enabled):
 @pytest.mark.parametrize(
     "hidden_fields",
     [
-        {"hard_deleted_at": timezone.now()},
+        dict.fromkeys(("deleted_at", "hard_deleted_at"), timezone.now()),
         {"lifecycle_state": "pending_auto_hard_delete"},
         {"file_auto_hard_delete_at": timezone.now() - timedelta(days=1)},
     ],

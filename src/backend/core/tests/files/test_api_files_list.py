@@ -80,11 +80,12 @@ def test_api_files_list_format(settings):
     )
 
     # hard deleted file should not appear
-    factories.FileFactory(
-        hard_deleted_at=timezone.now(),
+    hard_deleted_file = factories.FileFactory(
         title="hard deleted item",
         creator=user,
     )
+    hard_deleted_file.soft_delete()
+    hard_deleted_file.hard_delete()
 
     with capture_audit() as events:
         response = client.get("/api/v1.0/files/")

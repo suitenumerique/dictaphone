@@ -552,6 +552,10 @@ class File(BaseModel):
         ]
         constraints = [
             models.CheckConstraint(
+                condition=Q(hard_deleted_at__isnull=True) | Q(deleted_at__isnull=False),
+                name="file_hard_delete_requires_soft_delete",
+            ),
+            models.CheckConstraint(
                 condition=(
                     Q(trashbin_purge_at__isnull=True)
                     & Q(trashbin_purge_at_with_grace_period__isnull=True)
@@ -777,11 +781,22 @@ class File(BaseModel):
             ]
         )
 
-    def hard_delete(self):
-        """
-        Hard delete the file.
-        We still keep the .delete() method untouched for programmatic purposes.
-        """
+    def _lock_deletion_state(self) -> None:
+        """Reload the deletion state under a row lock held by the caller's transaction."""
+        self.refresh_from_db(
+            from_queryset=File.objects.select_for_update(no_key=True),
+            fields=[
+                "deleted_at",
+                "hard_deleted_at",
+                "trashbin_purge_at",
+                "trashbin_purge_at_with_grace_period",
+            ],
+        )
+
+    @transaction.atomic
+    def hard_delete(self) -> None:
+        """Mark a soft-deleted file for permanent deletion or reject its current state."""
+        self._lock_deletion_state()
         if self.hard_deleted_at:
             raise ValidationError(
                 {
@@ -806,9 +821,9 @@ class File(BaseModel):
         self.save(update_fields=["hard_deleted_at"])
 
     @transaction.atomic
-    def restore(self):
-        """Cancelling a soft delete with checks."""
-        # This should not happen
+    def restore(self) -> None:
+        """Restore a file from the trash if it is still within its restore window."""
+        self._lock_deletion_state()
         if self.deleted_at is None:
             raise ValidationError(
                 {
@@ -819,7 +834,7 @@ class File(BaseModel):
                 }
             )
 
-        if timezone.now() > get_trashbin_cutoff(self):
+        if self.hard_deleted_at or timezone.now() > get_trashbin_cutoff(self):
             raise ValidationError(
                 {
                     "deleted_at": ValidationError(

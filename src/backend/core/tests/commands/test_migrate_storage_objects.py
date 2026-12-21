@@ -479,10 +479,7 @@ def test_verify_full_object_baseline(
 
 @pytest.mark.parametrize(
     ("checksum_type", "outcome"),
-    [
-        ("FULL_OBJECT", "deferred"),
-        ("COMPOSITE", "migrated"),
-    ],
+    [("FULL_OBJECT", "deferred"), ("COMPOSITE", "migrated")],
 )
 def test_unrecognized_checksum_baseline(artifact, checksum_type, outcome):
     """Only a full-object baseline must be recognized to allow migration."""
@@ -511,7 +508,8 @@ def test_ineligible_objects_are_deferred(artifact, change):
             original_file_data_delete_at_with_grace_period=timezone.now(),
         )
     else:
-        models.File.objects.filter(pk=a.file.pk).update(hard_deleted_at=timezone.now())
+        a.file.soft_delete()
+        a.file.hard_delete()
     assert "deferred=1" in run(a.obj)
     a.client.upload_file.assert_not_called()
 

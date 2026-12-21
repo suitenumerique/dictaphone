@@ -639,7 +639,10 @@ class FileViewSet(
         Hard delete a file.
         """
         instance = self.get_object()
-        instance.hard_delete()
+        try:
+            instance.hard_delete()
+        except models.File.DoesNotExist as exc:
+            raise drf_exceptions.NotFound() from exc
         process_file_deletion.delay(instance.id)
         return drf_response.Response(status=drf_status.HTTP_204_NO_CONTENT)
 
@@ -653,7 +656,10 @@ class FileViewSet(
         Restore a soft-deleted file if it was deleted less than x days ago.
         """
         file = self.get_object()
-        file.restore()
+        try:
+            file.restore()
+        except models.File.DoesNotExist as exc:
+            raise drf_exceptions.NotFound() from exc
 
         return drf_response.Response(
             {"detail": "file has been successfully restored."},
