@@ -10,6 +10,18 @@ See [changelog.d/](changelog.d/) for unreleased changes.
 
 <!-- towncrier release notes start -->
 
+## [0.20.2] - 2026-12-22
+
+### Changed
+
+- ✨(backend) use shared account fields in authentication and feature flag logs
+- ✨(backend/audio-extractor) log the file owner on file audit events
+- 📝(backend) include the full object path in storage deletion audit events
+
+### Fixed
+
+- 🐛(backend) prevent file purge failures when restore races with deletion
+
 ## [0.20.1] - 2026-12-18
 
 ### Changed
