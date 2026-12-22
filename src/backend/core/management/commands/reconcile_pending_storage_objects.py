@@ -71,9 +71,13 @@ class Command(AuditedCommand):
         if batch_size < 1 or (limit is not None and limit < 1):
             raise CommandError("Batch size and limit must be positive")
 
-        objects = ObjectStorageObject.objects.filter(
-            storage_bucket_name=bucket, state=ObjectStorageObject.State.PENDING
-        ).order_by("pk")[:limit]
+        objects = (
+            ObjectStorageObject.objects.filter(
+                storage_bucket_name=bucket, state=ObjectStorageObject.State.PENDING
+            )
+            .select_related("file__creator")
+            .order_by("pk")[:limit]
+        )
         counts = dict.fromkeys(("available", "deleted", "skipped", "failed"), 0)
         self.audit_details["objects"] = counts
         last_progress = monotonic()
@@ -92,6 +96,7 @@ class Command(AuditedCommand):
                     "storage.object.reconcile",
                     target={"id": str(obj.pk), "sub_type": "objectstorageobject"},
                     file_id=str(obj.file_identifier),
+                    user_target=obj.file.creator,
                     state=outcome if error_type is None else None,
                     error_type=error_type,
                     duration=monotonic_ns() - started_at,

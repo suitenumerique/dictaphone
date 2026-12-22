@@ -42,6 +42,7 @@ def test_api_files_delete_authenticated_owner():
     [event] = find_events(events, "file.soft_delete")
     assert event["event"]["outcome"] == "success"
     assert event["entity"]["target"]["id"] == str(file.pk)
+    assert event["user"]["target"]["id"] == str(user.pk)
 
     assert response.status_code == 204
 

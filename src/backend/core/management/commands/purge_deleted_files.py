@@ -30,7 +30,7 @@ class Command(FilePurgeCommand):
         )
 
         self.audit_details.update(marked_for_purge=0, queued=0)
-        for file in files_to_purge.iterator():
+        for file in files_to_purge.select_related("creator").iterator():
             newly_marked = file.hard_deleted_at is None
             if newly_marked:
                 file.hard_delete()
@@ -39,7 +39,7 @@ class Command(FilePurgeCommand):
             # Previously marked files may have been deleted by a user or admin.
             self.queue_file_purge(
                 process_file_deletion,
-                file.id,
+                file,
                 policy="trashbin" if newly_marked else None,
                 scope="file",
             )

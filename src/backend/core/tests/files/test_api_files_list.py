@@ -91,6 +91,7 @@ def test_api_files_list_format(settings):
         response = client.get("/api/v1.0/files/")
 
     [event] = find_events(events, "file.list")
+    assert event["user"]["target"]["id"] == str(user.pk)
     assert event["lasuite"]["details"]["files"] == [
         {
             "id": str(file.id),

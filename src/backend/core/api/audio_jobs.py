@@ -78,6 +78,7 @@ class AudioJobViewSet(audit.AuditViewMixin, viewsets.GenericViewSet):
             return Response(status=status.HTTP_204_NO_CONTENT)
         self.audit_details = {"audio_job_id": payload["id"]}
         self.audit_target = payload["audit_context"]["target"]
+        self.audit_user_target = payload["audit_context"]["actor"]
         return Response(payload)
 
     def get_audit_fields(self, status_code, error=None):
@@ -99,10 +100,11 @@ class AudioJobViewSet(audit.AuditViewMixin, viewsets.GenericViewSet):
             "reported_status": serializer.validated_data["status"],
         }
         try:
-            job = AudioJob.objects.select_related("file").get(
+            job = AudioJob.objects.select_related("file__creator").get(
                 pk=serializer.validated_data["id"], mode=mode
             )
             self.audit_target = file_target(job.file)
+            self.audit_user_target = job.file.creator
             audio_jobs.complete_job(job, serializer.validated_data)
         except AudioJob.DoesNotExist as exc:
             raise NotFound() from exc

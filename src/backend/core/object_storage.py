@@ -18,6 +18,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from lasuite.future.logging import audit
 from storages.backends.s3 import S3Storage
 
+from core.auditing import user_audit_actor
 from core.configuration import get_profile_for_email
 from core.models import File, FileUploadStateChoices, ObjectStorageObject
 from core.storage import get_storage_for_object
@@ -270,7 +271,14 @@ def delete_object(obj, *, respect_retention=False, audit_context=None):
             state=ObjectStorageObject.State.DELETING, updated_at=timezone.now()
         )
     with transaction.atomic():
-        obj = ObjectStorageObject.objects.select_for_update().filter(pk=obj.pk).first()
+        # Load the owner for the audit callback while the file still exists. Keep
+        # the lock on the object alone to preserve the file-before-object lock order.
+        obj = (
+            ObjectStorageObject.objects.select_related("file__creator")
+            .select_for_update(of=("self",))
+            .filter(pk=obj.pk)
+            .first()
+        )
         if obj is None:
             return False
         if respect_retention and (
@@ -325,6 +333,7 @@ def _audit_object_deletion(
         "storage.object.delete",
         request=audit.RequestContext(),
         target={"id": str(obj.file_identifier), "sub_type": "file"},
+        user_target=obj.file.creator,
         object_id=object_id,
         object_kind=obj.kind,
         object_path=str(obj),
@@ -404,12 +413,14 @@ def finalize_file_deletion(file_id, *, audit_context=None):
         ).exists()
     ):
         target = {"id": str(file.pk), "sub_type": "file"}
+        user_target = user_audit_actor(file.creator)
         file.delete()
         transaction.on_commit(
             lambda: audit.log(
                 "file.purge",
                 request=audit.RequestContext(),
                 target=target,
+                user_target=user_target,
                 duration=perf_counter_ns() - started_at,
                 **(audit_context or {}),
             ),

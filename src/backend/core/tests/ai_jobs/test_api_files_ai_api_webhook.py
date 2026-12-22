@@ -184,6 +184,7 @@ def test_api_files_transcribe_webhook_authenticated(
     assert event["lasuite"]["details"]["disposition"] == "processed"
     assert event["lasuite"]["details"]["summary_job_id"] == ai_file_job.remote_job_id
     assert event["lasuite"]["details"]["ai_job_id"] == str(ai_file_job.pk)
+    assert event["user"]["target"]["id"] == str(ai_file_job.file.creator_id)
     assert "transcription.json" not in str(event)
 
     assert mock_task.apply_async.called

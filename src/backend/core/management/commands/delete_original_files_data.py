@@ -36,13 +36,13 @@ class Command(FilePurgeCommand):
             ),
             policy="original_file_data",
             include_grace_period=True,
-        ).values_list("id", named=True)
+        )
 
         self.audit_details.update(marked_pending=pending_count, queued=0)
-        for file in eligible_files.iterator(chunk_size=100):
+        for file in eligible_files.select_related("creator").iterator(chunk_size=100):
             self.queue_file_purge(
                 process_original_file_data_deletion,
-                file.id,
+                file,
                 policy="original_file_data",
                 scope="original",
             )

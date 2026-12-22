@@ -41,7 +41,7 @@ def test_audio_audit_personal_data_is_opt_in(
         monkeypatch.setenv(setting, personal_data)
     monkeypatch.setenv("AUDIT_LOG_SERVICE_NAME", "test-audio-extractor")
     validation_task.audit_context.actor.update(
-        email="creator@example.com", full_name="Test Creator"
+        email="creator@example.com", full_name="Test Creator", sub="creator-sub"
     )
     with patch.dict(environ):
         environ.pop("AUDIT_LOG_SERVICE_NODE_ROLES", None)
@@ -57,12 +57,16 @@ def test_audio_audit_personal_data_is_opt_in(
     [event] = find_events(audit_events, "file.validate")
     assert event["service"]["node"]["roles"] == ["worker"]
     assert event["user"]["id"] == "creator-123"
+    assert event["user"]["target"]["id"] == "creator-123"
+    assert event["lasuite"]["user_target"]["sub"] == "creator-sub"
     if personal_data:
         assert event["user"]["email"] == "creator@example.com"
         assert event["user"]["full_name"] == "Test Creator"
+        assert event["user"]["target"]["email"] == "creator@example.com"
     else:
         assert "email" not in event["user"]
         assert "full_name" not in event["user"]
+        assert "email" not in event["user"]["target"]
 
 
 @pytest.mark.parametrize("mode", ["transcoding", "validation"])

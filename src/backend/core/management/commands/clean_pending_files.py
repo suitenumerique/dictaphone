@@ -6,6 +6,7 @@ from django.utils import timezone
 
 from lasuite.future.logging.audit.management import AuditedCommand
 
+from core.auditing import user_audit_actor
 from core.models import File, FileUploadStateChoices
 from core.tasks.file import process_file_deletion
 
@@ -33,18 +34,24 @@ class Command(AuditedCommand):
             hard_deleted_at__isnull=True,
         )
 
-        for file in files.iterator():
+        for file in files.select_related("creator").iterator():
             target = {"id": str(file.pk), "sub_type": "file"}
+            user_target = user_audit_actor(file.creator)
             try:
                 file.soft_delete()
                 file.hard_delete()
                 process_file_deletion(file.id, audit_context=self.audit_context)
             except Exception as exc:
                 self.audit_event(
-                    "file.pending.cleanup", target=target, error_type=type(exc).__name__
+                    "file.pending.cleanup",
+                    target=target,
+                    user_target=user_target,
+                    error_type=type(exc).__name__,
                 )
                 raise
-            self.audit_event("file.pending.cleanup", target=target)
+            self.audit_event(
+                "file.pending.cleanup", target=target, user_target=user_target
+            )
             self.audit_details["processed"] += 1
 
         self.stdout.write(

@@ -22,13 +22,19 @@ request.
   and operation-specific fields under `lasuite.details`. `event.duration`,
   when present, is elapsed nanoseconds. Request, management command, and admin
   events use automatic timing; background events report operation duration.
-- **File and actor.** File-scoped events carry the file UUID in
+- **File owner.** Filter on `user.target.id` for the file creator's account
+  across file operations, including admin changes, background jobs, storage
+  cleanup, and purge. The owner's OIDC subject is in `lasuite.user_target.sub`
+  when available. `user.target.email` is included when
+  `AUDIT_LOG_PERSONAL_DATA=true` and the owner has an email. Enable the
+  setting in both the backend and the worker to include email in worker
+  processing events. Events without a resolved file or with an ownerless file
+  can omit these fields. `file.list` uses the account whose files were listed.
+- **File and actor.** Events targeting a file carry its UUID in
   `entity.target.id` and available file metadata in `entity.target.raw`
-  (`filename`, `size`, `mimetype`). When an account is known, look for `user.id`
-  and the OIDC subject in `lasuite.actor.sub`. Set
-  `AUDIT_LOG_PERSONAL_DATA=true` to include account email and full name where
-  available. To include those fields in worker events, enable the setting in
-  both the backend and the worker.
+  (`filename`, `size`, `mimetype`). Events targeting a storage object or job
+  can carry the file UUID in `lasuite.details.file_id`. When the actor is a known
+  account, its ID is in `user.id` and its OIDC subject is in `lasuite.actor.sub`.
 - **Emitting process.** `service.name` identifies the service and
   `service.node.roles` lists the process roles. Each entry point supplies
   defaults. Set `AUDIT_LOG_SERVICE_NAME` or the comma-separated
@@ -173,7 +179,11 @@ HTTP `400` and emitted the `file.upload.finalize` failure below.
   },
   "user": {
     "id": "870f402d-e411-4028-9248-72a367776498",
-    "domain": "example.net"
+    "domain": "example.net",
+    "target": {
+      "id": "870f402d-e411-4028-9248-72a367776498",
+      "domain": "example.net"
+    }
   },
   "organization": {
     "id": "example.net"
@@ -192,6 +202,9 @@ HTTP `400` and emitted the `file.upload.finalize` failure below.
   "lasuite": {
     "actor": {
       "type": "user",
+      "sub": "user0"
+    },
+    "user_target": {
       "sub": "user0"
     },
     "auth": {
@@ -270,6 +283,9 @@ authenticates those requests.
 Use `user.id` to identify the administrator and `entity.target.id` to find
 the affected record when available.
 Failed admin writes record the qualified exception class in `error.type`.
+Bulk action summaries such as `admin.file.action` identify the administrator
+and selected count. Per-file events emitted by the action or its background
+jobs carry the owner when available.
 
 | Action | When it is emitted | Success | Failure or denial |
 | --- | --- | --- | --- |
@@ -293,7 +309,7 @@ Command summaries with a failure record the qualified exception class in
 | Action | Success | Failure |
 | --- | --- | --- |
 | `management.command` | The command returned normally, including an empty run or a preview. The event includes elapsed command time. The counts describe the work the command performed or previewed. | An exception or an interrupt reached the command runner. The event includes `error.type`, elapsed command time, and any progress recorded before the failure. A failed run can still leave completed changes. Command-line parsing errors that prevent execution emit no event. |
-| `storage.object.migrate` | A live migration moved the tracked object to its destination. The target ID identifies the storage object. | A migration attempt raised an exception. The event includes the storage object ID and `error.type`. Aligned, deferred, and skipped objects appear in the run counts. |
+| `storage.object.migrate` | A live migration moved the tracked object to its destination. Both outcomes identify the storage object in the target ID and the associated file in `lasuite.details.file_id`. | A migration attempt raised an exception. The event includes `error.type`. Aligned, deferred, and skipped objects appear in the run counts. |
 | `storage.object.reconcile` | A live reconciliation updated a pending record. Details include `file_id` and the resulting `state` (`available` or `deleted`). A `deleted` result means the object was already absent. The event includes elapsed reconciliation time. | A reconciliation attempt raised a storage error. The event includes the storage object ID, `error.type`, and elapsed reconciliation time. Concurrently changed rows appear in the skipped count. |
 | `storage.object.delete` | S3 deletion completed or the key was already absent, and the cleanup state committed. Both outcomes include `object_id`, `object_kind`, `object_path` (`<bucket>/<key>`), and the owning file ID. | S3 deletion raised a storage error. The event includes `error.type`. Objects skipped by retention or lease checks emit no deletion event. |
 | `storage.object.delete.schedule` | `cleanup_storage_objects --failed-jobs` recorded cleanup intent for a selected failed-job artifact. The event carries the object and file IDs. | Errors appear in the command outcome. |
@@ -343,8 +359,9 @@ The default `service.name` is `dictaphone-audio-extractor` and
 | `file.transcode` | The worker processes an audio transcoding job. | `success` after downloading the source, converting it, and uploading the audio output. The event includes elapsed processing time. | `failure` at stage `download`, `convert`, `upload`, or `supervisor`, with elapsed processing time. |
 | `file.validate` | The worker processes an audio validation job. | `success` after downloading the audio and passing validation. The event includes elapsed processing time. | `failure` at stage `download`, `validate`, or `supervisor`, with elapsed processing time. |
 
-Both events carry `lasuite.details.audio_job_id`, the source path, and the file
-and creator context when the backend supplied it. A failure carries
+Both events carry `lasuite.details.audio_job_id` and the source path. When the
+backend supplies the file and creator, the worker records the same owner fields
+as the backend. A failure carries
 `event.reason = internal_error` and the stage in `lasuite.details.stage`.
 `error.message` contains an exception class or `timeout`. The supervisor
 also uses `worker_crash` when the child exits without completing before the
@@ -382,3 +399,7 @@ transfers; requests rejected before streaming report zero.
 The gateway records the worker's `X-Request-ID` in `http.request.id` and
 generates a UUID for requests with a missing, repeated, or invalid ID. The
 correlation header stays between the worker and gateway.
+The gateway handles storage URLs without account context. Join its transfer
+events to the worker audit event using the download or upload request ID above
+to find the file owner. This join requires the worker to emit the request ID.
+A supervisor timeout or crash event can lack the IDs allocated by the child.

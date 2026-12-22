@@ -54,6 +54,7 @@ def log_audio_job(  # noqa: PLR0913 # pylint: disable=too-many-arguments
         request=request,
         actor=context.actor if context else None,
         target=context.target if context else None,
+        user_target=context.actor if context else None,
         outcome=audit.Outcome.FAILURE if failure else audit.Outcome.SUCCESS,
         reason=audit.Reason.INTERNAL_ERROR if failure else None,
         duration=duration,

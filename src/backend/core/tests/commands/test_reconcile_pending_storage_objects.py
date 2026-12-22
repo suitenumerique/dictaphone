@@ -146,6 +146,9 @@ def test_reconcile_continues_after_head_error():
     assert failed["error"] == {"type": "ClientError"}
     assert failed["entity"]["target"]["id"] == str(denied.pk)
     assert succeeded["entity"]["target"]["id"] == str(present.pk)
+    for event in (failed, succeeded):
+        assert event["user"]["target"]["id"] == str(file.creator_id)
+        assert event["lasuite"]["user_target"]["sub"] == file.creator.sub
     assert dict(objects.values_list("pk", "state")) == {
         denied.pk: "pending",
         present.pk: "available",

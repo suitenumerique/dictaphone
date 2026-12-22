@@ -36,12 +36,12 @@ class Command(FilePurgeCommand):
         )
 
         self.audit_details.update(marked_pending=pending_count, queued=0)
-        for file in eligible_files.iterator():
+        for file in eligible_files.select_related("creator").iterator():
             if file.deleted_at is None:
                 file.soft_delete()
             file.hard_delete()
             self.queue_file_purge(
-                process_file_deletion, file.id, policy="file_hard_delete", scope="file"
+                process_file_deletion, file, policy="file_hard_delete", scope="file"
             )
             self.audit_details["queued"] += 1
 

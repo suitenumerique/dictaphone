@@ -60,13 +60,17 @@ def test_delete_original_files_data_success(settings):
         == f"Original data for file {delete_file.pk} queued for deletion."
     )
     assert schedule["entity"]["target"]["id"] == str(delete_file.pk)
+    assert schedule["user"]["target"]["id"] == str(delete_file.creator_id)
     assert (
         schedule["lasuite"]["details"]["run_id"] == run["lasuite"]["details"]["run_id"]
     )
-    assert {
-        event["entity"]["target"]["id"]
+    owners_by_file = {
+        event["entity"]["target"]["id"]: event["user"]["target"]["id"]
         for event in find_events(events, "file.retention.pending")
-    } == {str(pending_file.pk), str(delete_file.pk)}
+    }
+    assert owners_by_file == {
+        str(file.pk): str(file.creator_id) for file in (pending_file, delete_file)
+    }
 
     recent_file.refresh_from_db()
     pending_file.refresh_from_db()

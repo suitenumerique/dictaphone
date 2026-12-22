@@ -43,6 +43,7 @@ def test_media_auth_refuses_untracked_key_for_authorized_file():
     sign.assert_not_called()
     [authorization] = find_events(events, "file.media.authorize")
     assert authorization["lasuite"]["outcome"] == "denied"
+    assert authorization["user"]["target"]["id"] == str(file.creator_id)
     assert authorization["url"]["path"] == "/api/v1.0/files/media-auth/"
 
 
@@ -356,5 +357,6 @@ def test_media_auth_audits_success(range_headers):
     assert response.status_code == 200
     [authorization] = find_events(events, "file.media.authorize")
     assert authorization["entity"]["target"]["id"] == str(file.id)
+    assert authorization["user"]["target"]["id"] == str(file.creator_id)
     assert authorization["http"]["response"]["status_code"] == 200
     assert authorization["url"]["path"] == media_path

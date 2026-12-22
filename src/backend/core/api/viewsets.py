@@ -343,6 +343,7 @@ class FileViewSet(
                 for item in files
             ]
         }
+        self.audit_user_target = request.user
         return response
 
     def get_response_for_queryset(self, queryset, context=None):
@@ -393,6 +394,7 @@ class FileViewSet(
                 "file.rename",
                 request=self.request,
                 target=file_target(file),
+                user_target=file.creator,
                 filename={"from": old_title, "to": file.title},
             )
 
@@ -539,8 +541,14 @@ class FileViewSet(
                 mimetype = head_response["ContentType"]
 
             self.audit_target = file_target(file)
+            self.audit_user_target = file.creator
             self.audit_target["raw"].update(size=file_size, mimetype=mimetype)
-            audit.log("file.upload.inspect", request=request, target=self.audit_target)
+            audit.log(
+                "file.upload.inspect",
+                request=request,
+                target=self.audit_target,
+                user_target=self.audit_user_target,
+            )
 
             if settings.FILE_UPLOAD_APPLY_RESTRICTIONS:
                 if file_size > settings.FILE_UPLOAD_MAX_SIZE:
@@ -728,11 +736,12 @@ class FileViewSet(
         # No suspicious analysis implemented yet
         # queryset = self._filter_suspicious_files(queryset, request.user)
         try:
-            file = queryset.get(pk=pk)
+            file = queryset.select_related("creator").get(pk=pk)
         except models.File.DoesNotExist as exc:
             logger.warning("File with ID '%s' does not exist", pk)
             raise drf_exceptions.PermissionDenied() from exc
 
+        self.audit_target = file
         requested_bucket = url_params.get("bucket")
         if requested_bucket is None:
             requested_bucket = get_bucket_configurations()[
@@ -817,6 +826,7 @@ class FileViewSet(
             "file.media.authorize",
             request=replace(context, path=original_path),
             target=file_target(file),
+            user_target=file.creator,
             status_code=200,
         )
 

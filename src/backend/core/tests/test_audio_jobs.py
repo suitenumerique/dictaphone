@@ -116,6 +116,8 @@ def test_poll_claims_once_and_signed_urls_match_lease(settings):
     [event] = find_events(events, "file.audio_job.claim")
     assert event["lasuite"]["details"]["audio_job_id"] == str(job.pk)
     assert event["entity"]["target"]["id"] == str(file.pk)
+    assert event["user"]["target"]["id"] == str(file.creator_id)
+    assert event["lasuite"]["user_target"]["sub"] == file.creator.sub
     assert response.data["source_url"] not in str(event)
     assert set(response.data) == {
         "id",
@@ -434,6 +436,7 @@ def test_stale_attempt_replaced_and_late_completion_rejected(settings, caplog):
     [completion] = find_events(events, "file.audio_job.complete")
     assert completion["event"]["outcome"] == "failure"
     assert completion["entity"]["target"]["id"] == str(file.pk)
+    assert completion["user"]["target"]["id"] == str(file.creator_id)
     assert (
         f"Rejected transcoding completion for audio job {old.id} "
         "(reported_status=success): Attempt has expired."

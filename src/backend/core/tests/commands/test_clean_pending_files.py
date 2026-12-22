@@ -40,6 +40,7 @@ def test_clean_pending_files_records_which_file_failed():
     [cleanup] = find_events(events, "file.pending.cleanup")
     [run] = find_events(events, "management.command")
     assert cleanup["entity"]["target"]["id"] == str(file.pk)
+    assert cleanup["user"]["target"]["id"] == str(file.creator_id)
     assert cleanup["event"]["outcome"] == "failure"
     assert cleanup["error"] == {"type": "OSError"}
     assert (

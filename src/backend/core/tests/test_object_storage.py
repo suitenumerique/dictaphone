@@ -320,6 +320,10 @@ def test_purge_audit_follows_storage_cleanup():
     [purge] = find_events(events, "file.purge")
     assert purge["entity"]["target"]["id"] == str(file.pk)
     assert purge["event"]["outcome"] == "success"
+    for event in [purge, *find_events(events, "storage.object.delete")]:
+        assert event["user"]["target"]["id"] == str(file.creator_id)
+        assert event["lasuite"]["user_target"]["sub"] == file.creator.sub
+        assert event["lasuite"]["actor"]["type"] == "system"
     assert not models.File.objects.filter(pk=file.pk).exists()
 
 

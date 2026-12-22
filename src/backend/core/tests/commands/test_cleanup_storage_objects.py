@@ -93,10 +93,15 @@ def test_job_cleanup_backfills_and_expires_only_selected_jobs(
         assert command["lasuite"]["details"]["command"] == "cleanup_storage_objects"
         [expiry] = find_events(events, "ai.job.expire")
         assert expiry["entity"]["target"]["id"] == str(stuck.pk)
-        assert {
-            event["entity"]["target"]["id"]
-            for event in find_events(events, "storage.object.delete.schedule")
-        } == {str(failed.result_object_id), str(audio.output_object_id)}
+        assert expiry["user"]["target"]["id"] == str(file.creator_id)
+        scheduled = find_events(events, "storage.object.delete.schedule")
+        assert {event["entity"]["target"]["id"] for event in scheduled} == {
+            str(failed.result_object_id),
+            str(audio.output_object_id),
+        }
+        assert all(
+            event["user"]["target"]["id"] == str(file.creator_id) for event in scheduled
+        )
         assert {call.args[0].pk for call in storage.call_args_list} == {
             stuck.result_object_id,
             failed.result_object_id,

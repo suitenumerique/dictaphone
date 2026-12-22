@@ -2,12 +2,13 @@
 
 from time import perf_counter_ns
 from typing import Literal
-from uuid import UUID
 
 from celery import Task
 from lasuite.future.logging.audit.management import AuditedCommand
 
+from core.auditing import user_audit_actor
 from core.configuration import RetentionPolicy
+from core.models import File
 
 
 class FilePurgeCommand(AuditedCommand):
@@ -16,7 +17,7 @@ class FilePurgeCommand(AuditedCommand):
     def queue_file_purge(
         self,
         task: Task,
-        file_id: UUID,
+        file: File,
         *,
         policy: RetentionPolicy | None,
         scope: Literal["file", "original"],
@@ -27,7 +28,9 @@ class FilePurgeCommand(AuditedCommand):
         Re-raise enqueue errors after auditing them.
         """
         started_at = perf_counter_ns()
+        file_id = file.pk
         target = {"id": str(file_id), "sub_type": "file"}
+        user_target = user_audit_actor(file.creator)
         subject = (
             f"Original data for file {file_id}"
             if scope == "original"
@@ -39,6 +42,7 @@ class FilePurgeCommand(AuditedCommand):
             self.audit_event(
                 "file.purge.schedule",
                 target=target,
+                user_target=user_target,
                 policy=policy,
                 scope=scope,
                 error_type=type(exc).__name__,
@@ -49,6 +53,7 @@ class FilePurgeCommand(AuditedCommand):
         self.audit_event(
             "file.purge.schedule",
             target=target,
+            user_target=user_target,
             policy=policy,
             scope=scope,
             duration=perf_counter_ns() - started_at,

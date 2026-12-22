@@ -256,6 +256,9 @@ def test_api_file_upload_ended_mimetype_not_allowed(settings, caplog):
     assert inspection["event"]["outcome"] == "success"
     assert finalization["event"]["outcome"] == "failure"
     assert inspection["entity"] == finalization["entity"]
+    for event in (inspection, finalization):
+        assert event["user"]["target"]["id"] == str(user.pk)
+        assert event["lasuite"]["user_target"]["sub"] == user.sub
     assert inspection["http"]["request"]["id"] == finalization["http"]["request"]["id"]
     assert finalization["error"]["message"] == "file_type_not_allowed"
     assert (

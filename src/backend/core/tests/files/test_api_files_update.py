@@ -62,6 +62,7 @@ def test_api_files_update_description_and_title():
     [event] = find_events(events, "file.rename")
     assert event["event"]["outcome"] == "success"
     assert event["entity"]["target"]["id"] == str(file.pk)
+    assert event["user"]["target"]["id"] == str(user.pk)
     assert event["lasuite"]["details"]["filename"] == {
         "from": "Old title",
         "to": "New title",

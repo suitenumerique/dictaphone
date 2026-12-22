@@ -50,6 +50,7 @@ def test_api_files_hard_delete_authenticated_owner(django_capture_on_commit_call
     [event] = find_events(events, "file.hard_delete")
     assert event["event"]["outcome"] == "success"
     assert event["entity"]["target"]["id"] == str(file.pk)
+    assert event["user"]["target"]["id"] == str(user.pk)
     assert response.status_code == 204
 
     assert not models.File.objects.filter(id=file.id).exists()

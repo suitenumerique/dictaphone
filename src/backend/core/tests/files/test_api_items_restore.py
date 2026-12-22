@@ -60,6 +60,7 @@ def test_api_files_restore_authenticated_owner_success():
     [event] = find_events(events, "file.restore")
     assert event["event"]["outcome"] == "success"
     assert event["entity"]["target"]["id"] == str(file.pk)
+    assert event["user"]["target"]["id"] == str(user.pk)
 
     assert response.status_code == 200
     assert response.json() == {"detail": "file has been successfully restored."}

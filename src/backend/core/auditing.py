@@ -13,7 +13,7 @@ from lasuite.future.logging import audit
 from core.models import AiFileJob, File, User
 
 
-def file_target(file):
+def file_target(file: File) -> dict[str, Any]:
     """Return the shared file fields without looking up the underlying storage."""
     return {
         "id": str(file.pk),
@@ -57,6 +57,7 @@ def log_service_call(action, file, url, service, *, request_id, **fields):
         action,
         request=replace(context, request_id=request_id),
         target=file_target(file),
+        user_target=file.creator,
         actor=file.creator,
         target_service=service,
         **fields,
@@ -75,6 +76,7 @@ def audit_direct_transcription(
         f"experimental.file.ai_job.transcript.direct.{action}",
         actor=job.file.creator,
         target=file_target(job.file),
+        user_target=job.file.creator,
         ai_job_id=str(job.pk),
         outcome=outcome,
         **fields,
@@ -84,12 +86,13 @@ def audit_direct_transcription(
 def result_publication_audit_fields(
     job: AiFileJob, request_id: str | None, *, method: str = "GET"
 ) -> dict[str, Any]:
-    """Snapshot the request, file target, and job identifiers for the audit event."""
+    """Snapshot the request, file, owner, and job identifiers for the audit event."""
     return {
         "request": audit.RequestContext(
             request_id=request_id, method=method if request_id else None
         ),
         "target": file_target(job.file),
+        "user_target": user_audit_actor(job.file.creator),
         "ai_job_id": str(job.pk),
         "summary_job_id": job.remote_job_id,
         "job_type": job.type,
@@ -112,8 +115,10 @@ def audit_result_publication(
 class FileAuditMixin(audit.AuditViewMixin):
     """Record file targets and safe validation diagnostics in DRF events."""
 
-    def get_audit_fields(self, status_code, error=None):
-        """Keep file metadata and the validation error code for the event."""
+    def get_audit_fields(
+        self, status_code: int, error: str | None = None
+    ) -> dict[str, Any]:
+        """Keep file metadata, its owner, and the validation code for the event."""
         fields = super().get_audit_fields(status_code, error)
         target = fields["target"]
         if isinstance(target, AiFileJob):
@@ -121,6 +126,7 @@ class FileAuditMixin(audit.AuditViewMixin):
             target = target.file
         if isinstance(target, File):
             fields["target"] = file_target(target)
+            fields["user_target"] = target.creator
         if self.get_audit_action() == "file.upload.finalize":
             if code := fields.pop("validation_error", None):
                 fields["error"] = code

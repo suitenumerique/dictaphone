@@ -16,6 +16,7 @@ from django.utils import timezone
 from botocore.exceptions import BotoCoreError, ClientError
 from lasuite.future.logging.audit.management import AuditedCommand
 
+from core.auditing import user_audit_actor
 from core.models import (
     AiFileJob,
     AiJobStatusChoices,
@@ -143,7 +144,9 @@ class Command(AuditedCommand):
         count = 0
         self.audit_details["failed_pending_ai_jobs"] = count
         last_progress = monotonic()
-        for batch in cleanup_batches(jobs, batch_size, limit, oldest_first=True):
+        for batch in cleanup_batches(
+            jobs.select_related("file__creator"), batch_size, limit, oldest_first=True
+        ):
             for job in batch:
                 if job.mark_failed(cleanup_now=False):
                     count += 1
@@ -151,6 +154,7 @@ class Command(AuditedCommand):
                         "ai.job.expire",
                         target={"id": str(job.pk), "sub_type": "aifilejob"},
                         file_id=str(job.file_id),
+                        user_target=user_audit_actor(job.file.creator),
                         after_commit=True,
                     )
                 self.audit_details["failed_pending_ai_jobs"] = count
@@ -170,13 +174,16 @@ class Command(AuditedCommand):
         count = 0
         self.audit_details["queued_failed_job_objects"] = count
         last_progress = monotonic()
-        for batch in cleanup_batches(objects, batch_size, limit):
+        for batch in cleanup_batches(
+            objects.select_related("file__creator"), batch_size, limit
+        ):
             for obj in batch:
                 queue_object_deletion(obj, cleanup_now=False)
                 self.audit_event(
                     "storage.object.delete.schedule",
                     target={"id": str(obj.pk), "sub_type": "objectstorageobject"},
                     file_id=str(obj.file_identifier),
+                    user_target=user_audit_actor(obj.file.creator),
                     after_commit=True,
                 )
                 count += 1

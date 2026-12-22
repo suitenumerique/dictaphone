@@ -1067,6 +1067,11 @@ class AudioJob(BaseModel):
                 {"output_object": "Validation jobs do not produce objects."}
             )
 
+    @property
+    def file_creator(self) -> User | None:
+        """Return the account associated with this attempt for admin auditing."""
+        return self.file.creator
+
 
 class TranscriptionUsage(BaseModel):
     """Audio charged to a user, retained independently of files and AI jobs."""

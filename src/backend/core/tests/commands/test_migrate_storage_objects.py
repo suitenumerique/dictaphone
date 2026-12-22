@@ -136,6 +136,8 @@ def test_transfer_preserves_identity_metadata_and_every_file_field(artifact, lif
         assert "migrated=1" in run(a.obj)
     actions = [event["event"]["action"] for event in events]
     assert actions == ["storage.object.migrate", "management.command"]
+    assert events[0]["lasuite"]["details"]["file_id"] == str(a.file.pk)
+    assert events[0]["user"]["target"]["id"] == str(a.file.creator_id)
     a.obj.refresh_from_db()
     assert a.obj.storage_bucket_name == "destination"
     assert a.obj.checksum_type == "FULL_OBJECT"

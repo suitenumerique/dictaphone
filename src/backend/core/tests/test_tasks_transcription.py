@@ -354,6 +354,7 @@ def test_task_result_publication_failure_audited_after_rollback(operation):
     assert publication["error"]["type"] == "DatabaseError"
     assert publication["entity"]["target"]["id"] == str(job.file_id)
     assert publication["lasuite"]["details"]["ai_job_id"] == str(job.pk)
+    assert publication["user"]["target"]["id"] == str(job.file.creator_id)
     job.refresh_from_db()
     assert job.status == AiJobStatusChoices.PENDING
     assert job.result_object.published_at is None

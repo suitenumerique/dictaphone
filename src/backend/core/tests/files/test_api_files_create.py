@@ -38,11 +38,15 @@ def test_api_files_create_anonymous():
 
 
 @pytest.mark.parametrize("legacy_payload", [{}, {"type": "audio_recording"}])
-def test_api_files_create_authenticated_success(legacy_payload):
+@pytest.mark.parametrize("personal_data", [False, True])
+def test_api_files_create_authenticated_success(
+    legacy_payload, personal_data, settings
+):
     """
     Authenticated users should be able to create files and should automatically be declared
     as the owner of the newly created file.
     """
+    settings.AUDIT_LOG_PERSONAL_DATA = personal_data
     user = factories.UserFactory()
 
     client = APIClient()
@@ -62,6 +66,11 @@ def test_api_files_create_authenticated_success(legacy_payload):
     [event] = find_events(events, "file.upload.authorize")
     assert event["event"]["outcome"] == "success"
     assert event["entity"]["target"]["id"] == response.json()["id"]
+    assert event["user"]["target"]["id"] == str(user.pk)
+    assert event["lasuite"]["user_target"]["sub"] == user.sub
+    assert event["user"]["target"].get("email") == (
+        user.email if personal_data else None
+    )
 
     assert response.status_code == 201, response.json()
     file = File.objects.get()

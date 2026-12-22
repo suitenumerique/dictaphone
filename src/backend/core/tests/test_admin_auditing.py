@@ -47,6 +47,8 @@ def test_file_admin_single_delete_audits_the_file_and_actor(client):
     assert deletion["lasuite"]["auth"]["method"] == "session"
     assert deletion["entity"]["target"]["id"] == str(file.pk)
     assert deletion["user"]["id"] == str(admin_user.pk)
+    assert deletion["user"]["target"]["id"] == str(file.creator_id)
+    assert deletion["lasuite"]["user_target"]["sub"] == file.creator.sub
     assert not File.objects.filter(pk=file.pk).exists()
 
 
@@ -68,6 +70,7 @@ def test_file_admin_failed_delete_audits_the_file(client):
     assert deletion["event"]["outcome"] == "failure"
     assert deletion["entity"]["target"]["id"] == str(file.pk)
     assert deletion["error"] == {"type": "builtins.OSError"}
+    assert deletion["user"]["target"]["id"] == str(file.creator_id)
     assert "private storage path" not in str(deletion)
 
 
@@ -111,6 +114,7 @@ def test_user_admin_update_and_inline_file_delete_are_audited(
     assert "admin_email" in update["lasuite"]["details"]["changed_fields"]
     assert deletion["entity"]["target"]["id"] == str(file.pk)
     assert deletion["event"]["outcome"] == "success"
+    assert deletion["user"]["target"]["id"] == str(owner.pk)
 
 
 @pytest.fixture(name="audited_admin_client")
