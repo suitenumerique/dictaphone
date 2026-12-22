@@ -313,15 +313,21 @@ def delete_object(obj, *, respect_retention=False, audit_context=None):
 
 
 def _audit_object_deletion(
-    obj, object_id, *, audit_context, error_type=None, duration=None
-):
-    """Correlate cleanup with the file without exposing bucket names or keys."""
+    obj: ObjectStorageObject,
+    object_id: str,
+    *,
+    audit_context: dict[str, object] | None,
+    error_type: str | None = None,
+    duration: int | None = None,
+) -> None:
+    """Record the deletion outcome for the location resolved under the row lock."""
     audit.log(
         "storage.object.delete",
         request=audit.RequestContext(),
         target={"id": str(obj.file_identifier), "sub_type": "file"},
         object_id=object_id,
         object_kind=obj.kind,
+        object_path=str(obj),
         outcome=audit.Outcome.FAILURE if error_type else audit.Outcome.SUCCESS,
         error_type=error_type,
         duration=duration,

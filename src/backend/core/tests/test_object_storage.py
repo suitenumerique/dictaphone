@@ -474,6 +474,7 @@ def test_cleanup_continues_after_individual_deletion_failures(
     for event, obj in zip(deletions, objects, strict=True):
         details = event["lasuite"]["details"]
         assert details["object_id"] == str(obj.pk)
+        assert details["object_path"] == f"{obj.storage_bucket_name}/{obj.key}"
         assert details["run_id"] == run_id
         assert details["command"] == "cleanup_storage_objects"
     assert "private provider response" not in str(events)
