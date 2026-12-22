@@ -158,9 +158,7 @@ class Command(AuditedCommand):
         self.audit_details["users_created"] = 0
         create_demo(self.stdout, self.audit_demo_user)
 
-    def audit_demo_user(self, user):
-        """Record a created demo account by ID without logging generated credentials."""
+    def audit_demo_user(self, user: models.User) -> None:
+        """Record the account after it commits using the shared audit fields."""
         self.audit_details["users_created"] += 1
-        self.audit_event(
-            "user.demo.create", user_target={"id": str(user.pk)}, after_commit=True
-        )
+        self.audit_event("user.demo.create", user_target=user, after_commit=True)

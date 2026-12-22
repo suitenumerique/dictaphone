@@ -22,12 +22,13 @@ request.
   and operation-specific fields under `lasuite.details`. `event.duration`,
   when present, is elapsed nanoseconds. Request, management command, and admin
   events use automatic timing; background events report operation duration.
-- **File owner.** Filter on `user.target.id` for the file creator's account
-  across file operations, including admin changes, background jobs, storage
-  cleanup, and purge. The owner's OIDC subject is in `lasuite.user_target.sub`
-  when available. `user.target.email` is included when
-  `AUDIT_LOG_PERSONAL_DATA=true` and the owner has an email. Enable the
-  setting in both the backend and the worker to include email in worker
+- **Account.** Filter on `user.target.id` for the account an event concerns.
+  For file operations, this is the file creator. For `user.*` and
+  `analytics.feature_flags.evaluate`, it is the account the operation concerns
+  when the application can identify it. Its OIDC subject is in
+  `lasuite.user_target.sub` when available. `user.target.email` contains the
+  account's identity email when available and `AUDIT_LOG_PERSONAL_DATA=true`.
+  Enable the setting in both the backend and the worker to include email in worker
   processing events. Events without a resolved file or with an ownerless file
   can omit these fields. `file.list` uses the account whose files were listed.
 - **File and actor.** Events targeting a file carry its UUID in
@@ -83,7 +84,8 @@ available. They omit raw exception and response messages.
 
 Mobile authentication events carry the authentication method in
 `lasuite.auth.method` (`oidc` for the PKCE exchange and `jwt` for refresh and
-revocation).
+revocation). Successful session and mobile authentication, token operations,
+and registration events include the identified account as the user target.
 Token values, authorization codes, and PKCE verifiers are excluded.
 
 ### Analytics
@@ -92,9 +94,10 @@ Token values, authorization codes, and PKCE verifiers are excluded.
 | --- | --- | --- | --- |
 | `analytics.feature_flags.evaluate` | Dictaphone evaluates the configured flag catalog through PostHog for an authenticated account on a cache miss, or encounters an error during lookup. | PostHog supplied a value for every requested flag. The `flags` detail lists their keys. | `flag_values_unavailable` lists unresolved keys in `unavailable_flags`. `feature_flags_lookup_failed` records a cache or evaluation exception class in `error.type`. |
 
-Events carry the user's stable ID and OIDC subject when available. They include
-the user's email and full name when `AUDIT_LOG_PERSONAL_DATA=true`. Flag values
-and provider credentials are excluded.
+Both outcomes identify the evaluated account in `user.target.id` and
+`lasuite.user_target.sub` when available. They include the user's email and
+full name when `AUDIT_LOG_PERSONAL_DATA=true`. Flag values and provider
+credentials are excluded.
 A disabled flag is a successful evaluation. Cache hits, anonymous requests,
 and static flag checks do not emit this event.
 
@@ -316,8 +319,8 @@ Command summaries with a failure record the qualified exception class in
 | `ai.job.expire` | `cleanup_storage_objects --pending-ai-hours` committed a transition of a stale pending job to failed. The event carries the job and file IDs. | Errors appear in the command outcome. Jobs that became ineligible emit no expiry event. |
 | `file.pending.cleanup` | `clean_pending_files` marked a stale pending file for permanent deletion and its cleanup routine returned. Storage cleanup may be deferred. | Marking the file or running its cleanup routine raised an exception. The event includes the file ID and `error.type`. |
 | `transcription.usage.purge` | `purge_transcription_usage` committed deletion of a usage record. The event records only the record ID alongside the command context. | Errors appear in the command outcome. |
-| `user.superuser.change` | `createsuperuser` committed account creation, promotion, or password reset. The event records `account_change` and the target account ID. | Errors appear in the command outcome. |
-| `user.demo.create` | `create_demo` committed creation of a demo account. The event records the target account ID. | Errors appear in the command outcome. |
+| `user.superuser.change` | `createsuperuser` committed account creation, promotion, or password reset. The event records `account_change` and the associated account in the shared user target fields. | Errors appear in the command outcome. |
+| `user.demo.create` | `create_demo` committed creation of a demo account. The event records the associated account in the shared user target fields. | Errors appear in the command outcome. |
 
 Dry runs emit the command summary alone. Live retention runs can also emit
 `file.retention.pending` and `file.purge.schedule`. Per-object `storage.object.delete` and final

@@ -51,16 +51,20 @@ def fixture_posthog_flags(settings):
         yield PostHogAnalytics(api_key="phc_test"), posthog.return_value.evaluate_flags
 
 
-def assert_audit_actor(event, user, include_personal_data):
-    """Verify the stable identity fields and opt-in personal data."""
+def assert_audit_account(event, user, include_personal_data):
+    """Verify actor and target identity fields and opt-in personal data."""
     assert event["user"]["id"] == str(user.pk)
     assert event["lasuite"]["actor"]["sub"] == user.sub
+    assert event["user"]["target"]["id"] == str(user.pk)
+    assert event["lasuite"]["user_target"]["sub"] == user.sub
     if include_personal_data:
         assert event["user"]["email"] == user.email
         assert event["user"]["full_name"] == user.full_name
+        assert event["user"]["target"]["email"] == user.email
     else:
         assert "email" not in event["user"]
         assert "full_name" not in event["user"]
+        assert "email" not in event["user"]["target"]
 
 
 @pytest.mark.parametrize("include_personal_data", [False, True])
@@ -86,7 +90,7 @@ def test_posthog_feature_flags_are_cached_per_user(
     assert evaluate.call_count == 2
     first_event, second_event = find_events(events, FLAG_EVALUATION_ACTION)
     for event, user in ((first_event, first_user), (second_event, second_user)):
-        assert_audit_actor(event, user, include_personal_data)
+        assert_audit_account(event, user, include_personal_data)
         assert event["lasuite"]["outcome"] == "success"
         assert event["lasuite"]["details"] == {
             "flags": ["example-enabled"],
@@ -104,7 +108,7 @@ def test_posthog_audits_unavailable_flag_values(posthog_flags):
         assert not backend.is_user_feature_enabled(user, ExampleFlag.ENABLED)
 
     [event] = find_events(events, FLAG_EVALUATION_ACTION)
-    assert_audit_actor(event, user, include_personal_data=False)
+    assert_audit_account(event, user, include_personal_data=False)
     assert event["lasuite"]["outcome"] == "failure"
     assert event["error"] == {"message": "flag_values_unavailable"}
     assert event["lasuite"]["details"] == {
@@ -127,7 +131,7 @@ def test_posthog_audits_lookup_exceptions(
         assert not backend.is_user_feature_enabled(user, ExampleFlag.ENABLED)
 
     [event] = find_events(events, FLAG_EVALUATION_ACTION)
-    assert_audit_actor(event, user, include_personal_data)
+    assert_audit_account(event, user, include_personal_data)
     assert event["lasuite"]["outcome"] == "failure"
     assert event["error"] == {
         "message": "feature_flags_lookup_failed",

@@ -63,7 +63,7 @@ class OIDCAuthenticationBackend(LaSuiteOIDCAuthenticationBackend):
             "short_name": user_info.get(settings.OIDC_USERINFO_SHORTNAME_FIELD),
         }
 
-    def create_user(self, claims):
+    def create_user(self, claims: dict[str, object]) -> User:
         """Require access before signup; existing accounts bypass this branch."""
         if self.UserModel(**claims).is_restricted:
             raise OIDCRegistrationRestricted(
@@ -76,6 +76,7 @@ class OIDCAuthenticationBackend(LaSuiteOIDCAuthenticationBackend):
                 "user.registration",
                 request=context,
                 actor=user,
+                user_target=user,
                 auth_method="oidc",
             ),
             robust=True,

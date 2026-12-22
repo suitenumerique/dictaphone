@@ -333,6 +333,8 @@ def test_oauth_token_exchange_success_and_single_use():
 
     success, denied = find_events(audit_events, "user.mobile_login")
     assert success["user"]["id"] == str(user.pk)
+    assert success["user"]["target"]["id"] == str(user.pk)
+    assert success["lasuite"]["user_target"]["sub"] == user.sub
     assert success["event"]["category"] == ["authentication"]
     assert success["event"]["outcome"] == "success"
     assert success["http"]["response"]["status_code"] == 200
@@ -443,12 +445,16 @@ def test_oauth_token_refresh_endpoint_returns_access_token(
     assert "access" in response.json()
     [event] = find_events(audit_events, "user.token.refresh")
     assert event["user"]["id"] == str(user.id)
+    assert event["user"]["target"]["id"] == str(user.id)
+    assert event["lasuite"]["user_target"]["sub"] == user.sub
     if include_personal_data:
         assert event["user"]["email"] == user.email
         assert event["user"]["full_name"] == user.full_name
+        assert event["user"]["target"]["email"] == user.email
     else:
         assert "email" not in event["user"]
         assert "full_name" not in event["user"]
+        assert "email" not in event["user"]["target"]
     assert str(refresh) not in str(event)
     assert response.json()["access"] not in str(event)
 
@@ -467,6 +473,8 @@ def test_oauth_token_revocation_audits_without_logging_the_token():
     assert denied.status_code == 401
     success_event, denied_event = find_events(events, "user.token.revoke")
     assert success_event["user"]["id"] == str(user.pk)
+    assert success_event["user"]["target"]["id"] == str(user.pk)
+    assert success_event["lasuite"]["user_target"]["sub"] == user.sub
     assert denied_event["lasuite"]["outcome"] == "denied"
     assert "user" not in denied_event
     assert token not in str(events)

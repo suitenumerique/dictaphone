@@ -12,8 +12,9 @@ pytestmark = pytest.mark.django_db
 
 
 @override_settings(DEBUG=True)
-def test_commands_create_demo(django_capture_on_commit_callbacks):
+def test_commands_create_demo(django_capture_on_commit_callbacks, settings):
     """The create_demo management command should create objects as expected."""
+    settings.AUDIT_LOG_PERSONAL_DATA = True
     with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
         call_command("create_demo")
 
@@ -24,6 +25,9 @@ def test_commands_create_demo(django_capture_on_commit_callbacks):
     assert command["lasuite"]["details"]["users_created"] == 100
     creates = find_events(events, "user.demo.create")
     assert len(creates) == 100
-    assert {event["user"]["target"]["id"] for event in creates} == {
-        str(pk) for pk in models.User.objects.values_list("pk", flat=True)
+    assert {
+        event["user"]["target"]["id"]: event["user"]["target"]["email"]
+        for event in creates
+    } == {
+        str(pk): email for pk, email in models.User.objects.values_list("pk", "email")
     }

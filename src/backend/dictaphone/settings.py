@@ -538,7 +538,7 @@ class Base(Configuration):
         # OIDC third party
         "mozilla_django_oidc",
         "lasuite.oidc_login",
-        "lasuite.future.logging.audit",
+        "core.authentication.auditing.AccountAuditConfig",
         "rest_framework_simplejwt.token_blacklist",
     ]
 

@@ -294,6 +294,7 @@ class PKCEOAuthTokenExchangeView(
             }
         )
         self.audit_actor = user
+        self.audit_user_target = user
         return response
 
 
@@ -310,6 +311,7 @@ class AuditedTokenRefreshView(audit.AuditViewMixin, TokenRefreshView):
             self.audit_actor = User.objects.filter(
                 **{jwt_settings.USER_ID_FIELD: token[jwt_settings.USER_ID_CLAIM]}
             ).first()
+            self.audit_user_target = self.audit_actor
         return super().finalize_response(request, response, *args, **kwargs)
 
     def get_audit_fields(self, status_code, error=None):
@@ -345,4 +347,5 @@ class AuditedTokenBlacklistView(audit.AuditViewMixin, TokenBlacklistView):
                 if jwt_settings.USER_ID_CLAIM in token
                 else None
             )
+            fields["user_target"] = fields["actor"]
         return fields

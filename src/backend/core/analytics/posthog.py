@@ -105,6 +105,7 @@ class PostHogAnalytics(AnalyticsBackend):
         audit.log(
             "analytics.feature_flags.evaluate",
             actor=user_audit_actor(user),
+            user_target=user,
             outcome=audit.Outcome.FAILURE if unavailable else audit.Outcome.SUCCESS,
             error="flag_values_unavailable" if unavailable else None,
             flags=flag_keys,
@@ -130,6 +131,7 @@ class PostHogAnalytics(AnalyticsBackend):
             audit.log(
                 "analytics.feature_flags.evaluate",
                 actor=user_audit_actor(user),
+                user_target=user,
                 outcome=audit.Outcome.FAILURE,
                 error="feature_flags_lookup_failed",
                 error_type=type(exc).__name__,

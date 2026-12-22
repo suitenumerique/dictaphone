@@ -159,6 +159,9 @@ def test_direct_transcription_commits_once(
         service_events
     )
     assert "asr_model" not in service_events[0]["lasuite"]["details"]
+    assert service_events[0]["user"]["target"]["id"] == str(
+        transcript_job.file.creator_id
+    )
     transcript_job.refresh_from_db()
     assert transcript_job.transcription_route == TranscriptionRoute.DIRECT
     assert transcript_job.transcription_model == "configured-asr-model"
@@ -312,6 +315,7 @@ def test_direct_transcription_falls_back(
         events, "experimental.file.ai_job.transcript.direct.process"
     )
     assert processed["event"]["outcome"] == "failure"
+    assert processed["user"]["target"]["id"] == str(transcript_job.file.creator_id)
     assert processed["lasuite"]["details"]["ai_job_id"] == str(transcript_job.pk)
     assert processed["error"]["message"] == result.result.code
     assert find_events(events, "experimental.file.ai_job.transcript.direct.fallback")

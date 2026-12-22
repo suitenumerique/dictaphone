@@ -3,6 +3,7 @@
 from django.core.exceptions import SuspiciousOperation
 
 import pytest
+from lasuite.future.logging.audit.testing import capture_audit, find_events
 
 from core import models
 from core.authentication.backends import OIDCAuthenticationBackend
@@ -59,12 +60,15 @@ def test_authentication_getter_new_user_no_email(monkeypatch):
     assert models.User.objects.count() == 1
 
 
-def test_authentication_getter_new_user_with_email(monkeypatch):
+def test_authentication_getter_new_user_with_email(
+    monkeypatch, settings, django_capture_on_commit_callbacks
+):
     """
     If no user matches, a user should be created.
     User's info contains an email, created user's email should be filled.
     """
     klass = OIDCAuthenticationBackend()
+    settings.AUDIT_LOG_PERSONAL_DATA = True
 
     email = "dictaphone@example.com"
 
@@ -73,10 +77,15 @@ def test_authentication_getter_new_user_with_email(monkeypatch):
 
     monkeypatch.setattr(OIDCAuthenticationBackend, "get_userinfo", get_userinfo_mocked)
 
-    user = klass.get_or_create_user(
-        access_token="test-token", id_token=None, payload=None
-    )
+    with capture_audit() as events, django_capture_on_commit_callbacks(execute=True):
+        user = klass.get_or_create_user(
+            access_token="test-token", id_token=None, payload=None
+        )
 
+    [registration] = find_events(events, "user.registration")
+    assert registration["user"]["target"]["id"] == str(user.pk)
+    assert registration["user"]["target"]["email"] == email
+    assert registration["lasuite"]["user_target"]["sub"] == user.sub
     assert user.sub == "123"
     assert user.email == email
     assert user.full_name is None

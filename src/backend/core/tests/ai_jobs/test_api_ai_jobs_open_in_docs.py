@@ -280,6 +280,8 @@ def test_api_ai_jobs_create_in_docs_creates_document_synchronously(
         events, "file.ai_job.transcript.docs_integration.create.request"
     )
     [event] = find_events(events, "file.ai_job.transcript.docs_integration.create")
+    for docs_event in (request_event, event):
+        assert docs_event["user"]["target"]["id"] == str(ai_job.file.creator_id)
     assert request_event["event"]["outcome"] == "success"
     assert request_event["http"]["response"]["status_code"] == 201
     assert request_event["http"]["request"]["id"] == event["http"]["request"]["id"]

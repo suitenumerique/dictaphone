@@ -183,6 +183,7 @@ def test_transcription_retry_preserves_job_and_pending_status(mock_post):
     for event in (failed, succeeded):
         assert event["lasuite"]["details"]["ai_job_id"] == str(job.pk)
         assert event["service"]["target"]["name"] == "summary"
+        assert event["user"]["target"]["id"] == str(file.creator_id)
     assert succeeded["lasuite"]["details"]["summary_job_id"] == "retried-transcript"
     request_ids = [event["http"]["request"]["id"] for event in (failed, succeeded)]
     assert len(set(request_ids)) == 2

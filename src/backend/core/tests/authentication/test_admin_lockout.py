@@ -121,9 +121,12 @@ def test_successful_admin_login_resets_previous_failures(client, admin_user, set
     assert failed["lasuite"]["outcome"] == "denied"
     assert failed["lasuite"]["auth"]["method"] == "password"
     assert failed["event"]["reason"] == "authentication_failed"
+    assert "user" not in failed
     assert signed_in["event"]["outcome"] == "success"
     assert signed_in["lasuite"]["auth"]["method"] == "password"
     assert signed_in["user"]["id"] == str(admin_user.pk)
+    assert signed_in["user"]["target"]["id"] == str(admin_user.pk)
+    assert signed_in["lasuite"]["user_target"]["sub"] == admin_user.sub
     assert response.status_code == 302
     assert response.url == reverse("admin:index")
     assert not AccessAttempt.objects.filter(username=admin_user.admin_email).exists()
@@ -133,6 +136,8 @@ def test_successful_admin_login_resets_previous_failures(client, admin_user, set
     assert signed_out["event"]["outcome"] == "success"
     assert signed_out["lasuite"]["auth"]["method"] == "session"
     assert signed_out["user"]["id"] == str(admin_user.pk)
+    assert signed_out["user"]["target"]["id"] == str(admin_user.pk)
+    assert signed_out["lasuite"]["user_target"]["sub"] == admin_user.sub
     assert login(client, admin_user, password="wrong").status_code == 200
 
 

@@ -56,7 +56,7 @@ class Command(AuditedCommand):
         user.is_staff = True
         user.set_password(options["password"])
         user.save()
-        details = {"account_change": change, "user_target": {"id": str(user.pk)}}
+        details = {"account_change": change, "user_target": user}
         self.audit_details.update(details)
         self.audit_event("user.superuser.change", after_commit=True, **details)
 
