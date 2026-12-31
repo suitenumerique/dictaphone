@@ -1081,6 +1081,8 @@ class Base(Configuration):
             ),
         },
         "loggers": {
+            # Gunicorn already logs requests. Keep Dockerflow's exception logs.
+            "request.summary": {"level": "WARNING"},
             "audit": {
                 "handlers": ["audit_console"],
                 "level": "INFO",

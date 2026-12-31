@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from dictaphone.settings import Production
 from dictaphone.values import (
     JsonDictValue,
     OptionalURLPrefixesValue,
@@ -154,3 +155,8 @@ def test_file_upload_settings_from_environment(monkeypatch, overrides, expected)
     for name, value in expected.items():
         assert getattr(configuration, name) == value
     assert not hasattr(configuration, "FILE_UPLOAD_RESTRICTIONS")
+
+
+def test_request_summary_logger_skips_info():
+    """Keep Dockerflow errors and suppress routine request summaries."""
+    assert Production.LOGGING["loggers"]["request.summary"]["level"] == "WARNING"
