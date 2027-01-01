@@ -300,6 +300,23 @@ def test_api_users_update_authenticated_self():
             assert value == old_user_values[key]
 
 
+def test_api_users_update_authenticated_self_dutch_language():
+    """Users can persist Dutch as their interface language."""
+    user = factories.UserFactory()
+    client = APIClient()
+    client.force_login(user)
+
+    response = client.patch(
+        f"/api/v1.0/users/{user.id!s}/",
+        {"language": "nl-nl"},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    user.refresh_from_db()
+    assert user.language == "nl-nl"
+
+
 def test_api_users_update_authenticated_other():
     """Authenticated users should not be allowed to update other users."""
     user = factories.UserFactory()

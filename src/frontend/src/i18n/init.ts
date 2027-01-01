@@ -12,23 +12,25 @@ import {
   isYesterday,
   setDefaultOptions,
 } from 'date-fns'
-import { enUS, fr } from 'date-fns/locale'
+import { enUS, fr, nl } from 'date-fns/locale'
 
 const i18nDefaultNamespace = 'global'
 const fallbackLocale = 'fr-FR' as const
-const supportedLocales = ['en-US', 'fr-FR'] as const
+const supportedLocales = ['en-US', 'fr-FR', 'nl-NL'] as const
 
 type SupportedLocale = (typeof supportedLocales)[number]
-type BackendLocale = 'en-us' | 'fr-fr'
+type BackendLocale = 'en-us' | 'fr-fr' | 'nl-nl'
 
 const backendLocaleBySupportedLocale: Record<SupportedLocale, BackendLocale> = {
   'en-US': 'en-us',
   'fr-FR': 'fr-fr',
+  'nl-NL': 'nl-nl',
 }
 
 const supportedLocaleByBackendLocale: Record<BackendLocale, SupportedLocale> = {
   'en-us': 'en-US',
   'fr-fr': 'fr-FR',
+  'nl-nl': 'nl-NL',
 }
 
 export const normalizeLanguageTag = (
@@ -45,6 +47,9 @@ export const normalizeLanguageTag = (
   }
   if (normalizedLanguage.startsWith('fr')) {
     return 'fr-FR'
+  }
+  if (normalizedLanguage.startsWith('nl')) {
+    return 'nl-NL'
   }
 
   return fallbackLocale
@@ -79,6 +84,7 @@ export const toBackendLocale = (
 const dateFnsLocaleBySupportedLocale = {
   'en-US': enUS,
   'fr-FR': fr,
+  'nl-NL': nl,
 } as const
 
 i18n.setDefaultNamespace(i18nDefaultNamespace)
@@ -98,7 +104,12 @@ i18n
   .use(LanguageDetector)
   .init({
     supportedLngs: supportedLocales,
-    fallbackLng: fallbackLocale,
+    // Dutch is not a Crowdin source language, so prefer English over the
+    // French fallback when a new key has not been translated yet.
+    fallbackLng: {
+      'nl-NL': ['en-US', fallbackLocale],
+      default: [fallbackLocale],
+    },
     ns: i18nDefaultNamespace,
     detection: {
       order: ['localStorage', 'navigator'],
@@ -143,6 +154,8 @@ i18n
           dateCleaned = dateCleaned.split(' ').slice(0, 2).join(' ')
         } else if (lng === 'en-US') {
           dateCleaned = dateCleaned.split(',')[0].trim()
+        } else if (lng === 'nl-NL') {
+          dateCleaned = dateCleaned.replace(/\s+\d{4}$/, '')
         }
         return `${dateCleaned} ${i18n.t('shared:dates.at')} ${format(value, 'p')}`
       }
@@ -163,6 +176,8 @@ i18n
           dateCleaned = dateCleaned.split(' ').slice(0, 2).join(' ')
         } else if (lng === 'en-US') {
           dateCleaned = dateCleaned.split(',')[0].trim()
+        } else if (lng === 'nl-NL') {
+          dateCleaned = dateCleaned.replace(/\s+\d{4}$/, '')
         }
         return dateCleaned
       }

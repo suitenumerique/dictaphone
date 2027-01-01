@@ -1,0 +1,63 @@
+{
+  "home": "Start",
+  "logout": "Uitloggen",
+  "recordCta": "Opnemen starten",
+  "recordPageH1": "Nieuwe opname",
+  "images": {
+    "governmentLogoAlt": "Logo van de Franse overheid",
+    "appLogoAlt": "Transcripts",
+    "assistantLogoAlt": "LaSuite Assistant-logo",
+    "downloadIosAlt": "Downloaden in de App Store",
+    "downloadAndroidAlt": "Downloaden via Google Play",
+    "downloadIosAriaLabel": "Download de iOS-app in de App Store (nieuw venster)",
+    "downloadAndroidAriaLabel": "Download de Android-app via Google Play (nieuw venster)"
+  },
+  "breadcrumbs": {
+    "myRecordings": "Mijn opnames",
+    "trash": "Prullenbak"
+  },
+  "info": {
+    "supportEmailStart": "Hallo, ...",
+    "documentationUrl": "https://docs.numerique.gouv.fr/docs/c4fec08c-73cc-44a3-a04f-cf54125945dc/",
+    "faqUrl": "https://docs.numerique.gouv.fr/docs/95fcf4c6-09bf-43ec-bb78-5fd9de6be712/",
+    "mobileApp": {
+      "title": "Blijf overal opnemen",
+      "description": "Met de mobiele app gaat je opname door, zelfs als je scherm vergrendeld is.",
+      "scanToInstall": "Scan om te installeren",
+      "catchPhrase": "Neem je fysieke vergaderingen op en genereer automatisch een gestructureerd verslag in Docs.",
+      "closePopupAriaLabel": "Sluit de pop-up voor het downloaden van de mobiele app",
+      "openInTheAppStoreTitle": "Openen in de App Store (nieuw venster)",
+      "openInThePlayStoreTitle": "Openen in de Play Store (nieuw venster)",
+      "scanQRCodeAriaLabel": "QR-code om te scannen om de mobiele app te installeren"
+    },
+    "help": {
+      "asideAriaLabel": "Hulp en bronnen",
+      "ariaLabel": "Hulp en bronnen",
+      "documentation": "Documentatie",
+      "support": "Ondersteuning",
+      "mobileApp": "Mobiele app",
+      "legalInfo": "Juridische informatie"
+    }
+  },
+  "legal": {
+    "legalTerms": "Juridische kennisgeving",
+    "legalTermsUrl": "/legal-terms",
+    "termsOfService": "Gebruiksvoorwaarden",
+    "termsOfServiceUrl": "/terms-of-service",
+    "personalData": "Persoonsgegevens",
+    "personalDataUrl": "/personal-data",
+    "accessibility": "Toegankelijkheid: niet conform",
+    "accessibilityUrl": "/accessibility",
+    "serviceProvisionAgreement": "Overeenkomst inzake terbeschikkingstelling",
+    "serviceProvisionAgreementUrl": "/service-provision-agreement"
+  },
+  "pageTitles": {
+    "downloadMobileApp": "Mobiele app downloaden",
+    "home": "Start",
+    "deletedRecordings": "Verwijderde opnames",
+    "record": "Nieuwe opname",
+    "recordings": "Mijn opnames",
+    "loading": "Laden...",
+    "recordingNotFound": "Opname niet gevonden"
+  }
+}
